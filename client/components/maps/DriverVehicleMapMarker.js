@@ -16,7 +16,7 @@ const CAR_WHITE_MARKER_MEDIUM = require('../../assets/car-white-marker-medium.pn
 const CAR_WHITE_MARKER_LARGE = require('../../assets/car-white-marker-large.png');
 
 const MIN_GLIDE_MS = 400;
-const MAX_GLIDE_MS = 3000;
+const MAX_GLIDE_MS = 5000;
 // GPS resets / reconnects can move the car far in one tick; jump instead of sliding across the city.
 const TELEPORT_DISTANCE_METERS = 800;
 

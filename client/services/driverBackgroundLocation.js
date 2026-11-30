@@ -10,6 +10,8 @@ const TaskManager = requireOptionalNativeModule('ExpoTaskManager') ? require('ex
 export const DRIVER_BACKGROUND_LOCATION_TASK = 'trust-driver-background-location';
 
 const LOCATION_KEY_STORAGE_KEY = 'trust_driver_location_key';
+const LOCATION_CONTEXT_STORAGE_KEY = 'trust_driver_location_context';
+const PENDING_LOCATION_STORAGE_KEY = 'trust_driver_pending_location';
 // The task reads the key while the phone may be locked.
 const SECURE_STORE_OPTIONS = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK };
 
@@ -19,6 +21,45 @@ async function readLocationKey() {
   } catch {
     return null;
   }
+}
+
+async function readLocationContext() {
+  try {
+    const value = await SecureStore.getItemAsync(LOCATION_CONTEXT_STORAGE_KEY, SECURE_STORE_OPTIONS);
+    return value ? JSON.parse(value) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeLocationContext(context = {}) {
+  const rideRequestId = Number(context?.rideRequestId || 0) || null;
+  if (!rideRequestId) {
+    await SecureStore.deleteItemAsync(LOCATION_CONTEXT_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
+    return;
+  }
+  await SecureStore.setItemAsync(
+    LOCATION_CONTEXT_STORAGE_KEY,
+    JSON.stringify({ rideRequestId }),
+    SECURE_STORE_OPTIONS,
+  );
+}
+
+async function readPendingLocation() {
+  try {
+    const value = await SecureStore.getItemAsync(PENDING_LOCATION_STORAGE_KEY, SECURE_STORE_OPTIONS);
+    return value ? JSON.parse(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePendingLocation(payload) {
+  if (!payload) {
+    await SecureStore.deleteItemAsync(PENDING_LOCATION_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
+    return;
+  }
+  await SecureStore.setItemAsync(PENDING_LOCATION_STORAGE_KEY, JSON.stringify(payload), SECURE_STORE_OPTIONS);
 }
 
 async function stopLocationUpdates() {
@@ -46,20 +87,36 @@ TaskManager?.defineTask(DRIVER_BACKGROUND_LOCATION_TASK, async ({ data, error })
     return;
   }
 
-  try {
-    const { status, data: body } = await postDriverBackgroundLocation(key, {
+  const context = await readLocationContext();
+
+  const payload = {
       latitude: latest.coords.latitude,
       longitude: latest.coords.longitude,
       accuracy: latest.coords.accuracy ?? null,
-    });
+      speed: latest.coords.speed ?? null,
+      heading: latest.coords.heading ?? null,
+      recordedAt: latest.timestamp || Date.now(),
+      sequence: Math.floor(latest.timestamp || Date.now()),
+      rideRequestId: context.rideRequestId || null,
+    };
+
+  try {
+    const pending = await readPendingLocation();
+    if (pending && Date.now() - Number(pending.recordedAt || 0) <= 120000) {
+      const retried = await postDriverBackgroundLocation(key, pending);
+      if (retried.status === 200 || retried.status === 202) await writePendingLocation(null);
+    }
+    const { status, data: body } = await postDriverBackgroundLocation(key, payload);
     if (status === 401) {
       await SecureStore.deleteItemAsync(LOCATION_KEY_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
       await stopLocationUpdates();
-    } else if (status === 200 && body?.isOnline === false) {
+    } else if ((status === 200 || status === 202) && body?.isOnline === false) {
       await stopLocationUpdates();
+    } else if (status === 200 || status === 202) {
+      await writePendingLocation(null);
     }
   } catch {
-    // Offline or server unreachable; the next update retries.
+    await writePendingLocation(payload).catch(() => {});
   }
 });
 
@@ -167,8 +224,9 @@ async function startBackgroundLocation(getToken, { prompt = false } = {}) {
  * Switches background reporting between the slow idle rate and the fast trip rate.
  * Only restarts updates that are already running; it never prompts for permission.
  */
-export async function setDriverBackgroundLocationMode(mode, getToken) {
+export async function setDriverBackgroundLocationMode(mode, getToken, context = {}) {
   requestedMode = mode === 'trip' ? 'trip' : 'idle';
+  await writeLocationContext(requestedMode === 'trip' ? context : {});
   if (Platform.OS === 'web' || !TaskManager) return false;
   if (startInFlight) await startInFlight.catch(() => {});
   if (runningMode === requestedMode) return true;
@@ -178,6 +236,7 @@ export async function setDriverBackgroundLocationMode(mode, getToken) {
 }
 
 export async function stopDriverBackgroundLocation() {
+  await writeLocationContext({});
   await stopLocationUpdates();
 }
 
@@ -185,4 +244,6 @@ export async function stopDriverBackgroundLocation() {
 export async function clearDriverBackgroundLocation() {
   await stopLocationUpdates();
   await SecureStore.deleteItemAsync(LOCATION_KEY_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
+  await SecureStore.deleteItemAsync(LOCATION_CONTEXT_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
+  await SecureStore.deleteItemAsync(PENDING_LOCATION_STORAGE_KEY, SECURE_STORE_OPTIONS).catch(() => {});
 }

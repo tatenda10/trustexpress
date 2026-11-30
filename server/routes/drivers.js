@@ -14,7 +14,6 @@ import { DRIVER_PASSENGER_RATING_TAGS, normalizeRatingTags } from '../lib/ride-r
 import {
   emitRideRequestRemovedFromDriver,
   emitRideStatusToDriver,
-  emitHireBookingUpdated,
   emitRideStatusToPassenger,
   emitTripRatingToPassenger,
 } from '../lib/realtime.js';
@@ -66,9 +65,9 @@ import {
   notifyWhatsAppDriverOffer,
   notifyWhatsAppRideCompleted,
 } from '../lib/whatsapp/ride-notifications.js';
-import { mapHireDriverStage, mapHirePassengerStage } from '../lib/hire.js';
 import { evaluateDriverResponsePolicy } from '../lib/driver-response-policy.js';
 import { holdDriverCancellationCommission } from '../lib/driver-cancellation-reserve.js';
+import { processDriverLocation } from '../lib/driver-live-tracking.js';
 
 const router = Router();
 const STALE_SIM_ACTIVE_RIDE_TTL_MINUTES = 20;
@@ -922,53 +921,6 @@ router.post('/fcm-token', requireAuth, async (req, res) => {
   }
 });
 
-/** Pushes a driver's new position to the passenger of their active ride or hire booking. */
-async function emitDriverLiveLocation(driverUserId, latitude, longitude) {
-  const [activeRide] = await query(
-    `SELECT id, passenger_user_id, status
-     FROM ride_requests
-     WHERE driver_user_id = ?
-       AND status IN ('driver_assigned', 'driver_arrived', 'in_progress')
-     ORDER BY COALESCE(started_at, arrived_at, assigned_at, requested_at) DESC, id DESC
-     LIMIT 1`,
-    [driverUserId]
-  );
-
-  if (activeRide?.passenger_user_id) {
-    emitRideStatusToPassenger(activeRide.passenger_user_id, {
-      rideRequestId: activeRide.id,
-      status: activeRide.status,
-      driverUserId,
-      driverCoordinate: { latitude, longitude },
-      driverLocationUpdatedAt: new Date().toISOString(),
-    });
-    return;
-  }
-
-  const [activeHire] = await query(
-    `SELECT id, hire_request_id, passenger_user_id, driver_user_id, status
-     FROM hire_bookings
-     WHERE driver_user_id = ?
-       AND status IN ('confirmed', 'driver_arrived', 'in_progress')
-     ORDER BY COALESCE(started_at, arrived_at, created_at) DESC, id DESC
-     LIMIT 1`,
-    [driverUserId]
-  );
-  if (activeHire?.passenger_user_id) {
-    const livePayload = {
-      hireBookingId: activeHire.id,
-      hireRequestId: activeHire.hire_request_id,
-      status: activeHire.status,
-      driverStage: mapHireDriverStage(activeHire.status),
-      passengerStage: mapHirePassengerStage(activeHire.status),
-      driverCoordinate: { latitude, longitude },
-      driverLocationUpdatedAt: new Date().toISOString(),
-    };
-    emitHireBookingUpdated(activeHire.passenger_user_id, livePayload);
-    emitHireBookingUpdated(activeHire.driver_user_id, livePayload);
-  }
-}
-
 router.post('/location-key', requireAuth, async (req, res) => {
   try {
     const user = await requireDriver(req, res);
@@ -988,57 +940,14 @@ router.post('/location-key', requireAuth, async (req, res) => {
 
 router.post('/live-location', requireAuth, async (req, res) => {
   try {
-    const latitude = Number(req.body?.latitude);
-    const longitude = Number(req.body?.longitude);
-    if (
-      !Number.isFinite(latitude) || !Number.isFinite(longitude)
-      || Math.abs(latitude) > 90 || Math.abs(longitude) > 180
-    ) {
-      return res.status(400).json({ error: 'A valid location is required' });
-    }
-
-    const result = await query(
-      `UPDATE driver_availability da
-       SET current_lat = ?,
-           current_lng = ?,
-           location_updated_at = CURRENT_TIMESTAMP,
-           last_seen_at = CURRENT_TIMESTAMP
-       WHERE da.driver_user_id = ?
-         AND (
-           da.is_online = 1
-           OR EXISTS (
-             SELECT 1
-             FROM ride_requests rr
-             WHERE BINARY rr.driver_user_id = BINARY da.driver_user_id
-               AND rr.status IN ('driver_assigned', 'driver_arrived', 'in_progress')
-           )
-           OR EXISTS (
-             SELECT 1
-             FROM hire_bookings hb
-             WHERE BINARY hb.driver_user_id = BINARY da.driver_user_id
-               AND hb.status IN ('confirmed', 'driver_arrived', 'in_progress')
-           )
-         )`,
-      [latitude, longitude, req.userId]
-    );
-    const trackingActive = Number(result?.affectedRows || 0) > 0;
-    if (trackingActive) {
-      await emitDriverLiveLocation(req.userId, latitude, longitude).catch((error) => {
-        console.error('[drivers.live-location] live emit failed', error?.message || error);
-      });
-    }
-
-    console.log('[drivers.live-location] update', {
+    const result = await processDriverLocation({
       driverUserId: req.userId,
-      trackingActive,
-      latitude,
-      longitude,
+      payload: req.body || {},
+      source: 'foreground',
     });
-
-    return res.json({
-      isOnline: trackingActive,
-      trackingActive,
-      locationUpdatedAt: trackingActive ? new Date().toISOString() : null,
+    return res.status(result.status || (result.accepted ? 200 : 202)).json({
+      ...result,
+      isOnline: result.trackingActive,
     });
   } catch (err) {
     console.error('POST /api/drivers/live-location', err);
@@ -1057,58 +966,15 @@ router.post('/background-location', async (req, res) => {
       return res.status(401).json({ error: 'Invalid location key' });
     }
 
-    const latitude = Number(req.body?.latitude);
-    const longitude = Number(req.body?.longitude);
-    if (
-      !Number.isFinite(latitude) || !Number.isFinite(longitude)
-      || Math.abs(latitude) > 90 || Math.abs(longitude) > 180
-    ) {
-      return res.status(400).json({ error: 'A valid location is required' });
-    }
-
-    const result = await query(
-      `UPDATE driver_availability da
-       SET current_lat = ?,
-           current_lng = ?,
-           location_updated_at = CURRENT_TIMESTAMP,
-           last_seen_at = CURRENT_TIMESTAMP
-       WHERE da.driver_user_id = ?
-         AND (
-           da.is_online = 1
-           OR EXISTS (
-             SELECT 1
-             FROM ride_requests rr
-             WHERE BINARY rr.driver_user_id = BINARY da.driver_user_id
-               AND rr.status IN ('driver_assigned', 'driver_arrived', 'in_progress')
-           )
-           OR EXISTS (
-             SELECT 1
-             FROM hire_bookings hb
-             WHERE BINARY hb.driver_user_id = BINARY da.driver_user_id
-               AND hb.status IN ('confirmed', 'driver_arrived', 'in_progress')
-           )
-         )`,
-      [latitude, longitude, driverUserId]
-    );
-    const trackingActive = Number(result?.affectedRows || 0) > 0;
-    if (trackingActive) {
-      await emitDriverLiveLocation(driverUserId, latitude, longitude).catch((error) => {
-        console.error('[drivers.background-location] live emit failed', error?.message || error);
-      });
-    }
-
-    console.log('[drivers.background-location] update', {
+    const result = await processDriverLocation({
       driverUserId,
-      trackingActive,
-      latitude,
-      longitude,
+      payload: req.body || {},
+      source: 'background',
     });
-
-    return res.json({
-      isOnline: trackingActive,
-      trackingActive,
+    return res.status(result.status || (result.accepted ? 200 : 202)).json({
+      ...result,
+      isOnline: result.trackingActive,
       driverUserId,
-      locationUpdatedAt: trackingActive ? new Date().toISOString() : null,
     });
   } catch (err) {
     console.error('POST /api/drivers/background-location', err);

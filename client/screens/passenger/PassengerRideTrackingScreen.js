@@ -41,7 +41,7 @@ import { isTransientNetworkError, withNetworkRetry } from '../../lib/networkRetr
 WebBrowser.maybeCompleteAuthSession();
 
 const TRACKING_STATUS_REFRESH_MS = 1500;
-const TRACKING_STATUS_REFRESH_ON_TRIP_MS = 2000;
+const TRACKING_STATUS_REFRESH_ON_TRIP_MS = 10000;
 const PICKUP_WAIT_SECONDS = 5 * 60;
 const ROUTE_OFF_ROUTE_REFETCH_METERS = 60;
 const ROUTE_PERIODIC_REFETCH_MS = 45000;
@@ -660,6 +660,12 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
             || payload?.safetyPinAttempts !== undefined
             || payload?.safetyPinLocked !== undefined;
           const hasStatusUpdate = Boolean(nextStatus && !isPickupConfirmation);
+          if (payload?.locationEventId) {
+            localSocket.timeout(5000).emit('tracking:ack', {
+              locationEventId: payload.locationEventId,
+              clientReceivedAt: new Date().toISOString(),
+            }, () => {});
+          }
           if (hasStatusUpdate || nextDriverCoordinate || hasConfirmationUpdate || hasSafetyPinUpdate) {
             if (nextDriverCoordinate) {
               const payloadUpdatedAt = payload?.driverLocationUpdatedAt
@@ -704,7 +710,16 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
                   driverLocationFresh: true,
                   driverLocationAgeSeconds: 0,
                   driverLocationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
+                  driverLocationRecordedAt: payload?.driverLocationRecordedAt || null,
+                  driverLocationAccuracyMeters: payload?.driverLocationAccuracyMeters ?? null,
+                  driverLocationMapMatched: payload?.driverLocationMapMatched === true,
                 } : {}),
+                ...(Number(payload?.driverEtaMinutes || 0) > 0
+                  ? { driverEtaMinutes: Number(payload.driverEtaMinutes) }
+                  : {}),
+                ...(Number(payload?.driverDistanceKm || 0) > 0
+                  ? { driverDistanceKm: Number(payload.driverDistanceKm) }
+                  : {}),
                 ...(payload?.arrivedAt ? { arrivedAt: payload.arrivedAt } : {}),
                 ...(payload?.confirmedAt ? { passengerConfirmedAt: payload.confirmedAt } : {}),
                 ...(payload?.safetyPinVerified ? {
@@ -723,6 +738,17 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
                 coordinate: nextDriverCoordinate,
                 locationFresh: true,
                 locationAgeSeconds: 0,
+                heading: payload?.driverHeading !== null
+                  && payload?.driverHeading !== undefined
+                  && Number.isFinite(Number(payload.driverHeading))
+                  ? Number(payload.driverHeading)
+                  : current.heading,
+                speedMps: payload?.driverSpeedMps !== null
+                  && payload?.driverSpeedMps !== undefined
+                  && Number.isFinite(Number(payload.driverSpeedMps))
+                  ? Number(payload.driverSpeedMps)
+                  : current.speedMps,
+                locationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
               } : current));
             }
           }
@@ -1090,10 +1116,10 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
 
   const liveEtaMinutes = useMemo(
     () => {
-      if (routeDurationSeconds > 0) return Math.max(1, Math.round((routeDurationSeconds * remainingRouteRatio) / 60));
-      if (Number(rideStatus?.driverEtaMinutes || 0) > 0 && stage !== 'on_trip') {
+      if (Number(rideStatus?.driverEtaMinutes || 0) > 0) {
         return Number(rideStatus.driverEtaMinutes);
       }
+      if (routeDurationSeconds > 0) return Math.max(1, Math.round((routeDurationSeconds * remainingRouteRatio) / 60));
       return Math.max(1, Math.round(liveDriverDistanceKm * 4));
     },
     [liveDriverDistanceKm, remainingRouteRatio, rideStatus?.driverEtaMinutes, routeDurationSeconds, stage]
@@ -1155,14 +1181,15 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
     .filter((part) => part && part !== '-')
     .join(' · ');
 
-  const vehicleHeadingDegrees = useMemo(
-    () => getHeadingAlongRoute(
+  const vehicleHeadingDegrees = useMemo(() => {
+    const reportedHeading = Number(driver?.heading);
+    if (Number.isFinite(reportedHeading) && reportedHeading >= 0) return reportedHeading;
+    return getHeadingAlongRoute(
       activeRouteCoordinates,
       driverCoordinate,
       stage === 'on_trip' ? activeTarget : pickupCoordinate,
-    ) ?? 0,
-    [activeRouteCoordinates, activeTarget, driverCoordinate, pickupCoordinate, stage],
-  );
+    ) ?? 0;
+  }, [activeRouteCoordinates, activeTarget, driver?.heading, driverCoordinate, pickupCoordinate, stage]);
 
   const pickupWaitRemainingSeconds = useMemo(() => {
     if (stage !== 'waiting_at_pickup') return null;

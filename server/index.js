@@ -15,6 +15,8 @@ import { startRideCommissionReconciler } from './lib/ride-commission-reconciler.
 import { startAgentReferralExpiryReconciler } from './lib/agent-referral-expiry.js';
 import { startDriverEngagementReminderScheduler } from './lib/driver-engagement-reminders.js';
 import { ensureDriverLocationUpdatedAtColumn } from './lib/driver-location-schema.js';
+import { ensureDriverLiveTrackingTables } from './lib/driver-live-tracking-schema.js';
+import { acknowledgeDriverLocation } from './lib/driver-live-tracking.js';
 import { ensureRideCallsTable, registerRideCallHandlers } from './lib/ride-calls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -250,11 +252,25 @@ io.on('connection', (socket) => {
 
   socket.join(getRealtimeUserRoom(userId));
   registerRideCallHandlers(io, socket);
+  socket.on('tracking:ack', async (payload = {}, acknowledge) => {
+    try {
+      const accepted = await acknowledgeDriverLocation({
+        passengerUserId: userId,
+        eventId: payload?.locationEventId,
+        clientReceivedAt: payload?.clientReceivedAt,
+      });
+      if (typeof acknowledge === 'function') acknowledge({ ok: accepted });
+    } catch (error) {
+      console.error('[driver.tracking] acknowledgement failed', error?.message || error);
+      if (typeof acknowledge === 'function') acknowledge({ ok: false });
+    }
+  });
 });
 
 setRealtimeServer(io);
 
 await ensureDriverLocationUpdatedAtColumn();
+await ensureDriverLiveTrackingTables();
 await ensureRideCallsTable();
 
 httpServer.listen(PORT, () => {

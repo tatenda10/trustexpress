@@ -447,7 +447,9 @@ export default function DriverTripScreen({ navigation, route }) {
     const getCurrentToken = () => getTokenRef.current();
 
     const ensureFastBackgroundTracking = async () => {
-      const switched = await setDriverBackgroundLocationMode('trip', getCurrentToken);
+      const switched = await setDriverBackgroundLocationMode('trip', getCurrentToken, {
+        rideRequestId: ride?.id,
+      });
       if (!active || switched) return;
 
       const started = await startDriverBackgroundLocation(getCurrentToken, { prompt: true });
@@ -457,7 +459,9 @@ export default function DriverTripScreen({ navigation, route }) {
         });
         return;
       }
-      await setDriverBackgroundLocationMode('trip', getCurrentToken);
+      await setDriverBackgroundLocationMode('trip', getCurrentToken, {
+        rideRequestId: ride?.id,
+      });
     };
 
     ensureFastBackgroundTracking().catch((error) => {
@@ -734,6 +738,12 @@ export default function DriverTripScreen({ navigation, route }) {
         const result = await updateDriverLiveLocation(token, {
           latitude: coordinate.latitude,
           longitude: coordinate.longitude,
+          accuracy: coordinate.accuracy ?? null,
+          speed: coordinate.speed ?? null,
+          heading: coordinate.heading ?? null,
+          recordedAt: coordinate.recordedAt || Date.now(),
+          sequence: coordinate.sequence || Math.floor(coordinate.recordedAt || Date.now()),
+          rideRequestId: ride?.id || null,
         }, LOCATION_PUBLISH_TIMEOUT_MS);
         if (result?.isOnline === false) {
           throw new Error('Driver is no longer online');
@@ -770,6 +780,11 @@ export default function DriverTripScreen({ navigation, route }) {
         longitude: position.coords.longitude,
       });
       if (!nextCoordinate) return;
+      nextCoordinate.accuracy = position.coords.accuracy ?? null;
+      nextCoordinate.speed = position.coords.speed ?? null;
+      nextCoordinate.heading = position.coords.heading ?? null;
+      nextCoordinate.recordedAt = position.timestamp || Date.now();
+      nextCoordinate.sequence = Math.floor(position.timestamp || Date.now());
       lastLocalLocationAtRef.current = Date.now();
       lastPublishedCoordinateRef.current = nextCoordinate;
       setLiveDriverCoordinate(nextCoordinate);

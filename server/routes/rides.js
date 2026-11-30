@@ -1533,12 +1533,13 @@ router.get('/passenger/current-ride', requireAuth, async (req, res) => {
          COALESCE(NULLIF(TRIM(dv.number_plate), ''), da.number_plate) AS number_plate,
          da.car_photo_url,
          NULLIF(TRIM(dv.car_photo_front_url), '') AS car_photo_front_url,
-         da.current_lat,
-         da.current_lng,
+         COALESCE(dll.latitude, da.current_lat) AS current_lat,
+         COALESCE(dll.longitude, da.current_lng) AS current_lng,
          da.last_seen_at,
-         da.location_updated_at
+         COALESCE(dll.server_received_at, da.location_updated_at) AS location_updated_at
        FROM driver_availability da
        LEFT JOIN driver_vehicle dv ON dv.driver_user_id = da.driver_user_id
+       LEFT JOIN driver_latest_locations dll ON dll.driver_user_id = da.driver_user_id
        WHERE da.driver_user_id = ?
        LIMIT 1`,
       [ride.driver_user_id]
@@ -1560,9 +1561,15 @@ router.get('/passenger/current-ride', requireAuth, async (req, res) => {
         );
     if (ride.driver_user_id && !assignedDriver?.coordinate) {
       const [liveLocation] = await query(
-        `SELECT current_lat, current_lng, last_seen_at, location_updated_at, driver_name, phone_number
-         FROM driver_availability
-         WHERE driver_user_id = ?
+        `SELECT COALESCE(dll.latitude, da.current_lat) AS current_lat,
+                COALESCE(dll.longitude, da.current_lng) AS current_lng,
+                da.last_seen_at,
+                COALESCE(dll.server_received_at, da.location_updated_at) AS location_updated_at,
+                da.driver_name,
+                da.phone_number
+         FROM driver_availability da
+         LEFT JOIN driver_latest_locations dll ON dll.driver_user_id = da.driver_user_id
+         WHERE da.driver_user_id = ?
          LIMIT 1`,
         [ride.driver_user_id]
       );
@@ -1702,15 +1709,16 @@ router.get('/passenger/:rideRequestId/status', requireAuth, async (req, res) => 
            COALESCE(NULLIF(TRIM(dv.number_plate), ''), da.number_plate) AS number_plate,
            da.car_photo_url,
            NULLIF(TRIM(dv.car_photo_front_url), '') AS car_photo_front_url,
-           da.current_lat,
-           da.current_lng,
+           COALESCE(dll.latitude, da.current_lat) AS current_lat,
+           COALESCE(dll.longitude, da.current_lng) AS current_lng,
            da.last_seen_at,
-           da.location_updated_at,
+           COALESCE(dll.server_received_at, da.location_updated_at) AS location_updated_at,
            da.is_online,
            rr.driver_user_id AS profile_image_user_id
          FROM ride_request_driver_responses rr
          LEFT JOIN driver_availability da ON da.driver_user_id = rr.driver_user_id
          LEFT JOIN driver_vehicle dv ON dv.driver_user_id = rr.driver_user_id
+         LEFT JOIN driver_latest_locations dll ON dll.driver_user_id = rr.driver_user_id
          WHERE rr.ride_request_id = ?
            AND rr.status IN ('accepted', 'selected')
          ORDER BY rr.responded_at ASC`,
@@ -1739,10 +1747,10 @@ router.get('/passenger/:rideRequestId/status', requireAuth, async (req, res) => 
     if (ride.driver_user_id) {
       const [liveLocation] = await query(
         `SELECT
-           da.current_lat,
-           da.current_lng,
+           COALESCE(dll.latitude, da.current_lat) AS current_lat,
+           COALESCE(dll.longitude, da.current_lng) AS current_lng,
            da.last_seen_at,
-           da.location_updated_at,
+           COALESCE(dll.server_received_at, da.location_updated_at) AS location_updated_at,
            da.driver_name,
            da.phone_number,
            da.vehicle_tier_key,
@@ -1754,6 +1762,7 @@ router.get('/passenger/:rideRequestId/status', requireAuth, async (req, res) => 
            NULLIF(TRIM(dv.car_photo_front_url), '') AS car_photo_front_url
          FROM driver_availability da
          LEFT JOIN driver_vehicle dv ON dv.driver_user_id = da.driver_user_id
+         LEFT JOIN driver_latest_locations dll ON dll.driver_user_id = da.driver_user_id
          WHERE da.driver_user_id = ?
          LIMIT 1`,
         [ride.driver_user_id]
