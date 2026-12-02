@@ -321,6 +321,15 @@ function getLocationAgeSeconds(lastSeenAt) {
   return Math.max(0, Math.round((Date.now() - seenMs) / 1000));
 }
 
+function getRideLiveTargetCoordinate(ride, pickupCoordinate) {
+  if (String(ride?.status || '').toLowerCase() !== 'in_progress') return pickupCoordinate;
+  const stops = buildRideStopsPayload(ride);
+  const target = stops.currentTargetCoordinate;
+  return toMapCoordinate(target?.latitude, target?.longitude)
+    || toMapCoordinate(ride?.dropoff_lat, ride?.dropoff_lng)
+    || pickupCoordinate;
+}
+
 function isFreshDriverLocation(lastSeenAt) {
   const ageSeconds = getLocationAgeSeconds(lastSeenAt);
   return ageSeconds !== null && ageSeconds <= DRIVER_LIVE_LOCATION_FRESH_SECONDS;
@@ -1592,6 +1601,20 @@ router.get('/passenger/current-ride', requireAuth, async (req, res) => {
     const driverLocationUpdatedAt = assignedDriver?.locationUpdatedAt || null;
     const driverLocationAgeSeconds = getLocationAgeSeconds(driverLocationUpdatedAt);
     const driverLocationFresh = isFreshDriverLocation(driverLocationUpdatedAt);
+    const liveTargetCoordinate = getRideLiveTargetCoordinate(ride, pickupCoordinate);
+    const liveApproachEstimate = driverLocationFresh && driverCoordinate
+      ? await getDriverApproachEstimate(driverCoordinate, liveTargetCoordinate)
+      : null;
+    const liveDriverDistanceKm = liveApproachEstimate?.distanceKm ?? null;
+    const liveDriverEtaMinutes = liveApproachEstimate?.etaMinutes ?? null;
+    if (assignedDriver) {
+      assignedDriver.locationFresh = driverLocationFresh;
+      assignedDriver.locationAgeSeconds = driverLocationAgeSeconds;
+      assignedDriver.etaMinutes = liveDriverEtaMinutes ?? assignedDriver.etaMinutes ?? null;
+      assignedDriver.driverDistanceKm = driverLocationFresh && liveDriverDistanceKm !== null
+        ? Number(liveDriverDistanceKm.toFixed(2))
+        : assignedDriver.driverDistanceKm ?? null;
+    }
 
     const viewingSnapshot = (ride.status === 'requested' || ride.status === 'driver_found')
       ? await loadDriversViewingSnapshot(ride.id)
@@ -1629,8 +1652,10 @@ router.get('/passenger/current-ride', requireAuth, async (req, res) => {
         ...buildPassengerSafetyPinPayload(ride),
         expiresAt: null,
         remainingSeconds: null,
-        driverDistanceKm: ride.driver_distance_km === null ? null : Number(ride.driver_distance_km),
-        driverEtaMinutes: ride.driver_eta_minutes === null ? null : Number(ride.driver_eta_minutes),
+        driverDistanceKm: driverLocationFresh && liveDriverDistanceKm !== null
+          ? Number(liveDriverDistanceKm.toFixed(2))
+          : (ride.driver_distance_km === null ? null : Number(ride.driver_distance_km)),
+        driverEtaMinutes: liveDriverEtaMinutes ?? (ride.driver_eta_minutes === null ? null : Number(ride.driver_eta_minutes)),
         driverCoordinate,
         driverLocationFresh,
         driverLocationAgeSeconds,
@@ -1826,8 +1851,9 @@ router.get('/passenger/:rideRequestId/status', requireAuth, async (req, res) => 
         }).catch(() => {});
       }
     }
+    const liveTargetCoordinate = getRideLiveTargetCoordinate(ride, pickupCoordinate);
     const liveApproachEstimate = driverLocationFresh && driverCoordinate
-      ? await getDriverApproachEstimate(driverCoordinate, pickupCoordinate)
+      ? await getDriverApproachEstimate(driverCoordinate, liveTargetCoordinate)
       : null;
     const liveDriverDistanceKm = liveApproachEstimate?.distanceKm ?? null;
     const liveDriverEtaMinutes = liveApproachEstimate?.etaMinutes ?? null;

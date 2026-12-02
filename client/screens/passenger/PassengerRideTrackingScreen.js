@@ -27,7 +27,7 @@ import {
 import { BULAWAYO_GEO_LOCK_ENABLED, BULAWAYO_SERVICE_BOUNDS_ARRAY } from '../../constants/serviceArea';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { PASSENGER_ARRIVAL_VIBRATION_PATTERN, showLocalRideNotification } from '../../notifications';
-import { connectRealtime } from '../../realtime';
+import { connectRealtime, emitRealtimeWithAck, onRealtimeEvent } from '../../realtime';
 import { useRideCalls } from '../../calls/CallProvider';
 import CallOptionsSheet from '../../calls/CallOptionsSheet';
 import {
@@ -40,8 +40,7 @@ import { isTransientNetworkError, withNetworkRetry } from '../../lib/networkRetr
 
 WebBrowser.maybeCompleteAuthSession();
 
-const TRACKING_STATUS_REFRESH_MS = 1500;
-const TRACKING_STATUS_REFRESH_ON_TRIP_MS = 10000;
+const TRACKING_STATUS_REFRESH_ON_TRIP_MS = 5000;
 const PICKUP_WAIT_SECONDS = 5 * 60;
 const ROUTE_OFF_ROUTE_REFETCH_METERS = 60;
 const ROUTE_PERIODIC_REFETCH_MS = 45000;
@@ -640,129 +639,122 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
   useEffect(() => {
     if (!rideRequestId) return undefined;
     let active = true;
-    let localSocket = null;
+
+    const handleRideUpdate = (payload = {}) => {
+      if (!active || Number(payload.rideRequestId) !== Number(rideRequestId)) return;
+      const nextStatus = String(payload.status || '').toLowerCase();
+      const isPickupConfirmation = nextStatus === 'passenger_confirmed';
+      const nextStage = isPickupConfirmation ? '' : mapRideStatusToStage(nextStatus);
+      const nextDriverCoordinate = normalizeCoordinate(payload?.driverCoordinate);
+      const hasConfirmationUpdate = Boolean(payload?.confirmedAt);
+      const hasSafetyPinUpdate = payload?.safetyPinVerified !== undefined
+        || payload?.safetyPinAttempts !== undefined
+        || payload?.safetyPinLocked !== undefined;
+      const hasStatusUpdate = Boolean(nextStatus && !isPickupConfirmation);
+      if (payload?.locationEventId) {
+        emitRealtimeWithAck('tracking:ack', {
+          locationEventId: payload.locationEventId,
+          clientReceivedAt: new Date().toISOString(),
+        }, 5000).catch(() => {});
+      }
+      if (hasStatusUpdate || nextDriverCoordinate || hasConfirmationUpdate || hasSafetyPinUpdate) {
+        if (nextDriverCoordinate) {
+          const payloadUpdatedAt = payload?.driverLocationUpdatedAt
+            ? new Date(payload.driverLocationUpdatedAt).getTime()
+            : Date.now();
+          lastDriverLocationAtRef.current = Number.isFinite(payloadUpdatedAt)
+            ? payloadUpdatedAt
+            : Date.now();
+        }
+        setRideStatus((current) => {
+          const base = current || {
+            id: rideRequestId,
+            stage: 'driver_on_the_way',
+          };
+          const resolvedStage = nextStage
+            || mapRideStatusToStage(nextStatus)
+            || base.stage
+            || 'driver_on_the_way';
+          if (
+            hasStatusUpdate
+            && rideProgressRank(base.stage, base.status) > rideProgressRank(resolvedStage, nextStatus)
+            && !isTerminalRideStatus(nextStatus)
+          ) {
+            return {
+              ...base,
+              ...(nextDriverCoordinate ? {
+                driverCoordinate: nextDriverCoordinate,
+                driverLocationFresh: true,
+                driverLocationAgeSeconds: 0,
+                driverLocationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
+              } : {}),
+            };
+          }
+          return {
+            ...base,
+            ...(hasStatusUpdate ? { status: nextStatus, stage: resolvedStage } : null),
+            stage: hasStatusUpdate
+              ? resolvedStage
+              : (nextStage || base.stage || 'driver_on_the_way'),
+            ...(nextDriverCoordinate ? {
+              driverCoordinate: nextDriverCoordinate,
+              driverLocationFresh: true,
+              driverLocationAgeSeconds: 0,
+              driverLocationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
+              driverLocationRecordedAt: payload?.driverLocationRecordedAt || null,
+              driverLocationAccuracyMeters: payload?.driverLocationAccuracyMeters ?? null,
+              driverLocationMapMatched: payload?.driverLocationMapMatched === true,
+            } : {}),
+            ...(Number(payload?.driverEtaMinutes || 0) > 0
+              ? { driverEtaMinutes: Number(payload.driverEtaMinutes) }
+              : {}),
+            ...(Number(payload?.driverDistanceKm || 0) > 0
+              ? { driverDistanceKm: Number(payload.driverDistanceKm) }
+              : {}),
+            ...(payload?.arrivedAt ? { arrivedAt: payload.arrivedAt } : {}),
+            ...(payload?.confirmedAt ? { passengerConfirmedAt: payload.confirmedAt } : {}),
+            ...(payload?.safetyPinVerified ? {
+              safetyPinVerified: true,
+              safetyPinVerifiedAt: payload.safetyPinVerifiedAt || base.safetyPinVerifiedAt,
+              safetyPin: null,
+            } : {}),
+            ...(payload?.safetyPinAttempts !== undefined ? { safetyPinAttempts: Number(payload.safetyPinAttempts || 0) } : {}),
+            ...(payload?.safetyPinLocked !== undefined ? { safetyPinLocked: Boolean(payload.safetyPinLocked) } : {}),
+            ...(payload?.paymentStatus ? { paymentStatus: payload.paymentStatus } : {}),
+          };
+        });
+        if (nextDriverCoordinate) {
+          setDriver((current) => (current ? {
+            ...current,
+            coordinate: nextDriverCoordinate,
+            locationFresh: true,
+            locationAgeSeconds: 0,
+            heading: payload?.driverHeading !== null
+              && payload?.driverHeading !== undefined
+              && Number.isFinite(Number(payload.driverHeading))
+              ? Number(payload.driverHeading)
+              : current.heading,
+            speedMps: payload?.driverSpeedMps !== null
+              && payload?.driverSpeedMps !== undefined
+              && Number.isFinite(Number(payload.driverSpeedMps))
+              ? Number(payload.driverSpeedMps)
+              : current.speedMps,
+            locationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
+          } : current));
+        }
+      }
+      if (hasStatusUpdate || hasConfirmationUpdate || hasSafetyPinUpdate) {
+        setRealtimeSignal((current) => current + 1);
+      }
+    };
+
+    const unsubscribeRideUpdate = onRealtimeEvent('ride_status:updated', handleRideUpdate);
 
     const initRealtime = async () => {
       try {
         const token = await getTokenRef.current();
         if (!active || !token) return;
-        localSocket = connectRealtime(token);
-        if (!localSocket) return;
-
-        const handleRideUpdate = (payload = {}) => {
-          if (!active || Number(payload.rideRequestId) !== Number(rideRequestId)) return;
-          const nextStatus = String(payload.status || '').toLowerCase();
-          const isPickupConfirmation = nextStatus === 'passenger_confirmed';
-          const nextStage = isPickupConfirmation ? '' : mapRideStatusToStage(nextStatus);
-          const nextDriverCoordinate = normalizeCoordinate(payload?.driverCoordinate);
-          const hasConfirmationUpdate = Boolean(payload?.confirmedAt);
-          const hasSafetyPinUpdate = payload?.safetyPinVerified !== undefined
-            || payload?.safetyPinAttempts !== undefined
-            || payload?.safetyPinLocked !== undefined;
-          const hasStatusUpdate = Boolean(nextStatus && !isPickupConfirmation);
-          if (payload?.locationEventId) {
-            localSocket.timeout(5000).emit('tracking:ack', {
-              locationEventId: payload.locationEventId,
-              clientReceivedAt: new Date().toISOString(),
-            }, () => {});
-          }
-          if (hasStatusUpdate || nextDriverCoordinate || hasConfirmationUpdate || hasSafetyPinUpdate) {
-            if (nextDriverCoordinate) {
-              const payloadUpdatedAt = payload?.driverLocationUpdatedAt
-                ? new Date(payload.driverLocationUpdatedAt).getTime()
-                : Date.now();
-              lastDriverLocationAtRef.current = Number.isFinite(payloadUpdatedAt)
-                ? payloadUpdatedAt
-                : Date.now();
-            }
-            setRideStatus((current) => {
-              const base = current || {
-                id: rideRequestId,
-                stage: 'driver_on_the_way',
-              };
-              const resolvedStage = nextStage
-                || mapRideStatusToStage(nextStatus)
-                || base.stage
-                || 'driver_on_the_way';
-              if (
-                hasStatusUpdate
-                && rideProgressRank(base.stage, base.status) > rideProgressRank(resolvedStage, nextStatus)
-                && !isTerminalRideStatus(nextStatus)
-              ) {
-                return {
-                  ...base,
-                  ...(nextDriverCoordinate ? {
-                    driverCoordinate: nextDriverCoordinate,
-                    driverLocationFresh: true,
-                    driverLocationAgeSeconds: 0,
-                    driverLocationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
-                  } : {}),
-                };
-              }
-              return {
-                ...base,
-                ...(hasStatusUpdate ? { status: nextStatus, stage: resolvedStage } : null),
-                stage: hasStatusUpdate
-                  ? resolvedStage
-                  : (nextStage || base.stage || 'driver_on_the_way'),
-                ...(nextDriverCoordinate ? {
-                  driverCoordinate: nextDriverCoordinate,
-                  driverLocationFresh: true,
-                  driverLocationAgeSeconds: 0,
-                  driverLocationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
-                  driverLocationRecordedAt: payload?.driverLocationRecordedAt || null,
-                  driverLocationAccuracyMeters: payload?.driverLocationAccuracyMeters ?? null,
-                  driverLocationMapMatched: payload?.driverLocationMapMatched === true,
-                } : {}),
-                ...(Number(payload?.driverEtaMinutes || 0) > 0
-                  ? { driverEtaMinutes: Number(payload.driverEtaMinutes) }
-                  : {}),
-                ...(Number(payload?.driverDistanceKm || 0) > 0
-                  ? { driverDistanceKm: Number(payload.driverDistanceKm) }
-                  : {}),
-                ...(payload?.arrivedAt ? { arrivedAt: payload.arrivedAt } : {}),
-                ...(payload?.confirmedAt ? { passengerConfirmedAt: payload.confirmedAt } : {}),
-                ...(payload?.safetyPinVerified ? {
-                  safetyPinVerified: true,
-                  safetyPinVerifiedAt: payload.safetyPinVerifiedAt || base.safetyPinVerifiedAt,
-                  safetyPin: null,
-                } : {}),
-                ...(payload?.safetyPinAttempts !== undefined ? { safetyPinAttempts: Number(payload.safetyPinAttempts || 0) } : {}),
-                ...(payload?.safetyPinLocked !== undefined ? { safetyPinLocked: Boolean(payload.safetyPinLocked) } : {}),
-                ...(payload?.paymentStatus ? { paymentStatus: payload.paymentStatus } : {}),
-              };
-            });
-            if (nextDriverCoordinate) {
-              setDriver((current) => (current ? {
-                ...current,
-                coordinate: nextDriverCoordinate,
-                locationFresh: true,
-                locationAgeSeconds: 0,
-                heading: payload?.driverHeading !== null
-                  && payload?.driverHeading !== undefined
-                  && Number.isFinite(Number(payload.driverHeading))
-                  ? Number(payload.driverHeading)
-                  : current.heading,
-                speedMps: payload?.driverSpeedMps !== null
-                  && payload?.driverSpeedMps !== undefined
-                  && Number.isFinite(Number(payload.driverSpeedMps))
-                  ? Number(payload.driverSpeedMps)
-                  : current.speedMps,
-                locationUpdatedAt: payload?.driverLocationUpdatedAt || new Date().toISOString(),
-              } : current));
-            }
-          }
-          // Only bump poll signal for meaningful ride-state changes, not location ticks.
-          if (hasStatusUpdate || hasConfirmationUpdate || hasSafetyPinUpdate) {
-            setRealtimeSignal((current) => current + 1);
-          }
-        };
-
-        localSocket.on('ride_status:updated', handleRideUpdate);
-
-        localSocket.__passengerTrackingCleanup = () => {
-          localSocket.off('ride_status:updated', handleRideUpdate);
-        };
+        connectRealtime(token);
       } catch {
         // Polling remains as fallback.
       }
@@ -772,7 +764,7 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
 
     return () => {
       active = false;
-      localSocket?.__passengerTrackingCleanup?.();
+      unsubscribeRideUpdate();
     };
   }, [rideRequestId]);
 
@@ -843,11 +835,22 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
     [driverCoordinateKey],
   );
   const hasDriverCoordinate = Boolean(driverCoordinate);
-  const driverLocationAgeSeconds = Number(rideStatus?.driverLocationAgeSeconds ?? driver?.locationAgeSeconds ?? 0);
+  const reportedDriverLocationAge = rideStatus?.driverLocationAgeSeconds ?? driver?.locationAgeSeconds;
+  const parsedDriverLocationAge = Number(reportedDriverLocationAge);
+  const driverLocationUpdatedAt = rideStatus?.driverLocationUpdatedAt || driver?.locationUpdatedAt || null;
+  const driverLocationUpdatedAtMs = parseTimestampMs(driverLocationUpdatedAt);
+  const timestampDriverLocationAgeSeconds = driverLocationUpdatedAtMs
+    ? Math.max(0, Math.round((nowTick - driverLocationUpdatedAtMs) / 1000))
+    : null;
+  const driverLocationAgeSeconds = reportedDriverLocationAge !== null
+    && reportedDriverLocationAge !== undefined
+    && Number.isFinite(parsedDriverLocationAge)
+    ? Math.max(0, parsedDriverLocationAge)
+    : timestampDriverLocationAgeSeconds;
   const driverLocationFresh = hasDriverCoordinate && (
     rideStatus?.driverLocationFresh === true
     || driver?.locationFresh === true
-    || (driverLocationAgeSeconds > 0 && driverLocationAgeSeconds <= 45)
+    || (driverLocationAgeSeconds !== null && driverLocationAgeSeconds <= 45)
   );
   const intermediateStopsSource = Array.isArray(rideStatus?.intermediateStops)
     ? rideStatus.intermediateStops
@@ -907,14 +910,14 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
   }, [rideRequestId]);
 
   useEffect(() => {
-    if (stage !== 'waiting_at_pickup') return undefined;
+    if (isCompleted) return undefined;
     setNowTick(Date.now());
     const interval = setInterval(() => {
       setNowTick(Date.now());
-    }, 1000);
+    }, stage === 'waiting_at_pickup' ? 1000 : 5000);
 
     return () => clearInterval(interval);
-  }, [stage]);
+  }, [isCompleted, stage]);
 
   useEffect(() => {
     const shouldOpen = shouldPromptForPostTrip;
@@ -1116,13 +1119,13 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
 
   const liveEtaMinutes = useMemo(
     () => {
+      if (routeDurationSeconds > 0) return Math.max(1, Math.round((routeDurationSeconds * remainingRouteRatio) / 60));
       if (Number(rideStatus?.driverEtaMinutes || 0) > 0) {
         return Number(rideStatus.driverEtaMinutes);
       }
-      if (routeDurationSeconds > 0) return Math.max(1, Math.round((routeDurationSeconds * remainingRouteRatio) / 60));
       return Math.max(1, Math.round(liveDriverDistanceKm * 4));
     },
-    [liveDriverDistanceKm, remainingRouteRatio, rideStatus?.driverEtaMinutes, routeDurationSeconds, stage]
+    [liveDriverDistanceKm, remainingRouteRatio, rideStatus?.driverEtaMinutes, routeDurationSeconds]
   );
   const tripDistanceKm = useMemo(() => {
     if (tripDistanceMeters > 0) return tripDistanceMeters / 1000;

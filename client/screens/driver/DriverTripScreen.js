@@ -454,6 +454,9 @@ export default function DriverTripScreen({ navigation, route }) {
 
       const started = await startDriverBackgroundLocation(getCurrentToken, { prompt: true });
       if (!active || !started) {
+        if (active) {
+          setTrackingWarning('Background location is unavailable. Allow location all the time so the passenger can track this trip.');
+        }
         console.warn(TRIP_DEBUG_PREFIX, 'active trip background location unavailable', {
           rideId: ride?.id || null,
         });

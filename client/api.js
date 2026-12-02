@@ -663,10 +663,11 @@ export async function findNearbyDrivers(token, payload) {
   return apiFetch('/api/rides/passenger/find-driver', { method: 'POST', body: JSON.stringify(payload) }, token);
 }
 
-export async function getDirectionsRoute(token, payload) {
+export async function getDirectionsRoute(token, payload, { signal } = {}) {
   return apiFetch('/api/maps/directions', {
     method: 'POST',
     body: JSON.stringify(payload),
+    signal,
   }, token);
 }
 

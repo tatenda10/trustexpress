@@ -84,6 +84,7 @@ const MAX_PLACE_CACHE_ENTRIES = 80;
 const MAX_INTERMEDIATE_STOPS = 2;
 const LOCATION_REFRESH_MIN_INTERVAL_MS = 20 * 1000;
 const LOCATION_REFRESH_MIN_MOVE_METERS = 40;
+const ROUTE_REQUEST_TIMEOUT_MS = 10 * 1000;
 
 function normalizeSearchText(value) {
   return String(value || '')
@@ -98,18 +99,45 @@ async function fetchRideRoute(token, origin, destination, waypoints = []) {
     return { coordinates: null, distanceKm: null, durationMinutes: null };
   }
 
-  const data = await getDirectionsRoute(token, {
-    origin,
-    destination,
-    waypoints,
-    cacheTtlSeconds: 1800,
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), ROUTE_REQUEST_TIMEOUT_MS);
+  let data;
+  try {
+    data = await getDirectionsRoute(token, {
+      origin,
+      destination,
+      waypoints,
+      cacheTtlSeconds: 1800,
+    }, { signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
   const route = data?.route || {};
 
   return {
     coordinates: Array.isArray(route.coordinates) && route.coordinates.length > 1 ? route.coordinates : null,
     distanceKm: Number(route.distanceKm || 0) > 0 ? Number(route.distanceKm) : null,
     durationMinutes: Number(route.durationMinutes || 0) > 0 ? Number(route.durationMinutes) : null,
+    fallback: Boolean(route.fallback),
+  };
+}
+
+function buildEstimatedRideRoute(origin, destination, waypoints = []) {
+  const coordinates = [origin, ...waypoints, destination]
+    .map(normalizeRouteCoordinate)
+    .filter(Boolean);
+  let distanceKm = 0;
+  for (let index = 1; index < coordinates.length; index += 1) {
+    distanceKm += calculateDistanceKm(coordinates[index - 1], coordinates[index]);
+  }
+  if (!(distanceKm > 0) || coordinates.length < 2) {
+    return { coordinates: [], distanceKm: null, durationMinutes: null, fallback: true };
+  }
+  return {
+    coordinates,
+    distanceKm,
+    durationMinutes: Math.max(1, Math.round(distanceKm * 4)),
+    fallback: true,
   };
 }
 
@@ -318,6 +346,7 @@ export default function PassengerHomeScreen({ navigation, route }) {
   const [routeDistanceKm, setRouteDistanceKm] = useState(null);
   const [routeDurationMinutes, setRouteDurationMinutes] = useState(null);
   const [routeReady, setRouteReady] = useState(false);
+  const [routeIsEstimated, setRouteIsEstimated] = useState(false);
   const [nearbyDrivers, setNearbyDrivers] = useState([]);
   const [recentTrips, setRecentTrips] = useState([]);
   const [tripMode, setTripMode] = useState('ride'); // 'ride' | 'hire'
@@ -702,6 +731,7 @@ export default function PassengerHomeScreen({ navigation, route }) {
       setRouteDistanceKm(null);
       setRouteDurationMinutes(null);
       setRouteReady(false);
+      setRouteIsEstimated(false);
       setIsCalculating(false);
       return undefined;
     }
@@ -720,17 +750,32 @@ export default function PassengerHomeScreen({ navigation, route }) {
         );
         if (cancelled) return;
 
-        const normalizedCoordinates = normalizeRouteCoordinates(result.coordinates);
+        const usableResult = Number(result.distanceKm || 0) > 0
+          ? result
+          : buildEstimatedRideRoute(
+              pickupCoordinate,
+              dropoffCoordinate,
+              intermediateStops.map((stop) => stop.coordinate).filter(Boolean),
+            );
+        const normalizedCoordinates = normalizeRouteCoordinates(usableResult.coordinates);
         setRouteCoordinates(normalizedCoordinates);
-        setRouteDistanceKm(result.distanceKm);
-        setRouteDurationMinutes(result.durationMinutes);
-        setRouteReady(Boolean(normalizedCoordinates.length > 1 && Number(result.distanceKm || 0) > 0));
+        setRouteDistanceKm(usableResult.distanceKm);
+        setRouteDurationMinutes(usableResult.durationMinutes);
+        setRouteIsEstimated(Boolean(usableResult.fallback));
+        setRouteReady(Boolean(normalizedCoordinates.length > 1 && Number(usableResult.distanceKm || 0) > 0));
       } catch {
         if (cancelled) return;
-        setRouteCoordinates([]);
-        setRouteDistanceKm(null);
-        setRouteDurationMinutes(null);
-        setRouteReady(false);
+        const fallback = buildEstimatedRideRoute(
+          pickupCoordinate,
+          dropoffCoordinate,
+          intermediateStops.map((stop) => stop.coordinate).filter(Boolean),
+        );
+        const normalizedCoordinates = normalizeRouteCoordinates(fallback.coordinates);
+        setRouteCoordinates(normalizedCoordinates);
+        setRouteDistanceKm(fallback.distanceKm);
+        setRouteDurationMinutes(fallback.durationMinutes);
+        setRouteIsEstimated(true);
+        setRouteReady(Boolean(normalizedCoordinates.length > 1 && Number(fallback.distanceKm || 0) > 0));
       } finally {
         if (!cancelled) setIsCalculating(false);
       }
@@ -844,6 +889,11 @@ export default function PassengerHomeScreen({ navigation, route }) {
     pickupIsAutoRef.current = currentLocationCoordinate
       ? calculateDistanceKm(currentLocationCoordinate, coordinate) * 1000 < LOCATION_REFRESH_MIN_MOVE_METERS
       : false;
+    setRouteCoordinates([]);
+    setRouteDistanceKm(null);
+    setRouteDurationMinutes(null);
+    setRouteReady(false);
+    setRouteIsEstimated(false);
     setPickupCoordinate(coordinate);
     setPickupLabel(label);
     if (!pickupQuery.trim()) setPickupQuery(label.replace('Pickup: ', ''));
@@ -857,6 +907,11 @@ export default function PassengerHomeScreen({ navigation, route }) {
       Alert.alert(SERVICE_AREA_TITLE, `Trust Express currently supports drop-off points within ${SERVICE_AREA_LABEL}.`);
       return;
     }
+    setRouteCoordinates([]);
+    setRouteDistanceKm(null);
+    setRouteDurationMinutes(null);
+    setRouteReady(false);
+    setRouteIsEstimated(false);
     setDropoffCoordinate(coordinate);
     setDropoffLabel(label);
     setDestinationQuery(String(label || '').replace(/^Drop-?off:\s*/i, '').trim());
@@ -897,6 +952,11 @@ export default function PassengerHomeScreen({ navigation, route }) {
       Alert.alert(SERVICE_AREA_TITLE, `Trust Express currently supports stop points within ${SERVICE_AREA_LABEL}.`);
       return;
     }
+    setRouteCoordinates([]);
+    setRouteDistanceKm(null);
+    setRouteDurationMinutes(null);
+    setRouteReady(false);
+    setRouteIsEstimated(false);
     setIntermediateStops((current) => {
       const nextStops = [...current];
       nextStops[index] = {
@@ -919,6 +979,11 @@ export default function PassengerHomeScreen({ navigation, route }) {
   };
 
   const removeIntermediateStop = (index) => {
+    setRouteCoordinates([]);
+    setRouteDistanceKm(null);
+    setRouteDurationMinutes(null);
+    setRouteReady(false);
+    setRouteIsEstimated(false);
     setIntermediateStops((current) => current.filter((_, itemIndex) => itemIndex !== index));
   };
 
@@ -1033,6 +1098,8 @@ export default function PassengerHomeScreen({ navigation, route }) {
     setRouteCoordinates([]);
     setRouteDistanceKm(null);
     setRouteDurationMinutes(null);
+    setRouteReady(false);
+    setRouteIsEstimated(false);
     const nextRegion = buildRouteRegion(pickupCoordinate, null);
     setMapRegion(nextRegion);
     mapRef.current?.animateToRegion(nextRegion, 400);
@@ -1261,7 +1328,9 @@ export default function PassengerHomeScreen({ navigation, route }) {
                     {dropoffLabel.replace('Drop-off: ', '')}
                   </Text>
                   <Text className="mt-0.5 text-[13px] text-gray-500">
-                    {routeDistanceKm > 0 ? `${distanceKm.toFixed(1)} km · ${estimatedMinutes} min` : 'Calculating road distance...'}
+                    {routeDistanceKm > 0
+                      ? `${routeIsEstimated ? 'Estimated · ' : ''}${distanceKm.toFixed(1)} km · ${estimatedMinutes} min`
+                      : 'Calculating road distance...'}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -1280,19 +1349,19 @@ export default function PassengerHomeScreen({ navigation, route }) {
                 onPress={tripMode === 'hire' ? openHireRequestScreen : openChooseRideScreen}
                 disabled={
                   tripMode === 'ride'
-                    ? (loadingLocation || isCalculating || !routeReady)
+                    ? (loadingLocation || !routeReady)
                     : (loadingLocation || !pickupCoordinate || !dropoffCoordinate)
                 }
                 className="mt-4 h-14 items-center justify-center rounded-2xl"
                 style={{
                   backgroundColor: (
                     tripMode === 'ride'
-                      ? (loadingLocation || isCalculating || !routeReady)
+                      ? (loadingLocation || !routeReady)
                       : (loadingLocation || !pickupCoordinate || !dropoffCoordinate)
                   ) ? '#93c5fd' : PRIMARY_BLUE,
                 }}
               >
-                {tripMode === 'ride' && (isCalculating || !routeReady) ? (
+                {tripMode === 'ride' && !routeReady ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
                   <Text className="text-[17px] font-bold text-white">
@@ -1404,7 +1473,9 @@ export default function PassengerHomeScreen({ navigation, route }) {
                   <View className="flex-1 pr-4">
                     <Text className="text-sm font-semibold uppercase tracking-[1px] text-gray-400">Trip</Text>
                     <Text className="mt-1 text-base font-semibold text-gray-900">
-                      {routeDistanceKm > 0 ? `${distanceKm.toFixed(1)} km • ${estimatedMinutes} min away` : 'Calculating road distance...'}
+                      {routeDistanceKm > 0
+                        ? `${routeIsEstimated ? 'Estimated • ' : ''}${distanceKm.toFixed(1)} km • ${estimatedMinutes} min away`
+                        : 'Calculating road distance...'}
                     </Text>
                   </View>
                   <Text className="text-[28px] font-bold text-gray-950">{formatMarketCurrency(estimatedAmount, selectedTier?.currencyCode)}</Text>
@@ -1499,11 +1570,11 @@ export default function PassengerHomeScreen({ navigation, route }) {
               <View className="border-t border-gray-200 px-5 pb-6 pt-4">
                 <TouchableOpacity
                   onPress={handleFindRide}
-                  disabled={loadingLocation || loadingTiers || isCalculating || isSubmittingRide || tiers.length === 0}
+                  disabled={loadingLocation || loadingTiers || !routeReady || isSubmittingRide || tiers.length === 0}
                   className="h-16 items-center justify-center rounded-[22px]"
-                  style={{ backgroundColor: loadingLocation || loadingTiers || isCalculating || isSubmittingRide || tiers.length === 0 ? '#93c5fd' : '#111827' }}
+                  style={{ backgroundColor: loadingLocation || loadingTiers || !routeReady || isSubmittingRide || tiers.length === 0 ? '#93c5fd' : '#111827' }}
                 >
-                  {isCalculating || isSubmittingRide ? (
+                  {(!routeReady && isCalculating) || isSubmittingRide ? (
                     <ActivityIndicator size="small" color="#fff" />
                   ) : (
                     <Text className="text-xl font-bold text-white">
