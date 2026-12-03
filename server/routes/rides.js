@@ -49,6 +49,8 @@ import { getDriverApproachEstimate } from '../lib/driver-approach-estimate.js';
 
 const router = Router();
 const PASSENGER_FARE_EDITING_ENABLED = false;
+const FALLBACK_ROAD_DISTANCE_FACTOR = 1.3;
+const FALLBACK_CITY_SPEED_KMH = 25;
 
 function toRadians(value) {
   return (value * Math.PI) / 180;
@@ -76,6 +78,44 @@ function calculateDistanceKm(start, end) {
   );
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return earthRadiusKm * c;
+}
+
+function buildRideRouteFallback({ pickupPoint, dropoffPoint, intermediateStops = [], clientDistanceKm, clientDurationMinutes }) {
+  const routePoints = [
+    pickupPoint,
+    ...intermediateStops.map((stop) => stop?.coordinate).filter(Boolean),
+    dropoffPoint,
+  ];
+  let straightLineDistanceKm = 0;
+  for (let index = 1; index < routePoints.length; index += 1) {
+    straightLineDistanceKm += calculateDistanceKm(routePoints[index - 1], routePoints[index]);
+  }
+
+  if (!(straightLineDistanceKm > 0)) return null;
+
+  const minimumRoadDistanceKm = straightLineDistanceKm * FALLBACK_ROAD_DISTANCE_FACTOR;
+  const submittedDistanceKm = Number(clientDistanceKm || 0);
+  const maximumPlausibleDistanceKm = Math.max(straightLineDistanceKm * 4, straightLineDistanceKm + 5);
+  const boundedClientDistanceKm = Number.isFinite(submittedDistanceKm)
+    && submittedDistanceKm >= straightLineDistanceKm
+    && submittedDistanceKm <= maximumPlausibleDistanceKm
+      ? submittedDistanceKm
+      : 0;
+  const distanceKm = Math.max(minimumRoadDistanceKm, boundedClientDistanceKm);
+  const calculatedDurationMinutes = Math.max(1, Math.ceil((distanceKm / FALLBACK_CITY_SPEED_KMH) * 60));
+  const submittedDurationMinutes = Number(clientDurationMinutes || 0);
+  const durationMinutes = Number.isFinite(submittedDurationMinutes)
+    && submittedDurationMinutes >= 1
+    && submittedDurationMinutes <= calculatedDurationMinutes * 4
+      ? Math.max(calculatedDurationMinutes, Math.ceil(submittedDurationMinutes))
+      : calculatedDurationMinutes;
+
+  return {
+    distanceKm: Number(distanceKm.toFixed(3)),
+    durationMinutes,
+    fallback: true,
+    source: boundedClientDistanceKm > 0 ? 'bounded_client_route' : 'server_geometry',
+  };
 }
 
 export function createPublicRideId() {
@@ -1115,6 +1155,8 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       pickupLabel,
       dropoffLabel,
       routePolyline,
+      routeDistanceKm,
+      routeDurationMinutes,
       selectedTier,
       discountCode = '',
       passengerCount,
@@ -1175,6 +1217,13 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       });
     }
 
+    const fallbackRoute = buildRideRouteFallback({
+      pickupPoint,
+      dropoffPoint,
+      intermediateStops: normalizedIntermediateStops,
+      clientDistanceKm: routeDistanceKm,
+      clientDurationMinutes: routeDurationMinutes,
+    });
     let authoritativeRoute = null;
     try {
       authoritativeRoute = await fetchCachedDirections({
@@ -1184,13 +1233,21 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
         cacheTtlSeconds: 1800,
       });
     } catch (routeError) {
-      console.error('[rides.findDriver] road distance calculation failed', {
+      console.warn('[rides.findDriver] road distance provider failed; using fallback', {
         status: routeError?.status,
         message: routeError?.message,
+        fallbackRoute,
       });
-      return res.status(422).json({
-        error: 'Could not calculate the road distance for this trip. Please try again.',
-      });
+      authoritativeRoute = fallbackRoute;
+    }
+
+    if (authoritativeRoute?.fallback && fallbackRoute) {
+      authoritativeRoute = {
+        ...authoritativeRoute,
+        distanceKm: Math.max(Number(authoritativeRoute.distanceKm || 0), fallbackRoute.distanceKm),
+        durationMinutes: Math.max(Number(authoritativeRoute.durationMinutes || 0), fallbackRoute.durationMinutes),
+        source: fallbackRoute.source,
+      };
     }
 
     const authoritativeDistanceKm = Number(authoritativeRoute?.distanceKm || 0);
@@ -1336,6 +1393,8 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       discountAmount,
       finalEstimatedAmount,
       routeCacheHit: authoritativeRoute?.cacheHit === true,
+      routeFallback: authoritativeRoute?.fallback === true,
+      routeSource: authoritativeRoute?.source || 'directions_provider',
       nearbyDriverIds: nearbyDrivers.map((driver) => driver.id),
     });
 

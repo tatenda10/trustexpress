@@ -835,7 +835,22 @@ router.post('/availability', requireAuth, async (req, res) => {
     );
 
     if (isOnline && Number.isFinite(latitude) && Number.isFinite(longitude)) {
-      await emitDriverLiveLocation(req.userId, latitude, longitude);
+      try {
+        await processDriverLocation({
+          driverUserId: req.userId,
+          payload: {
+            ...req.body,
+            latitude,
+            longitude,
+          },
+          source: 'availability',
+        });
+      } catch (trackingError) {
+        console.warn('[driver.availability] live location update failed', {
+          driverUserId: req.userId,
+          message: trackingError?.message || String(trackingError),
+        });
+      }
     }
 
     return res.json({
