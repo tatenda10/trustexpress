@@ -42,14 +42,20 @@ export async function listDispatchRideOptions() {
        t.minimum_fare
      FROM operating_region_pricing_tiers t
      INNER JOIN operating_regions r ON r.id = t.region_id
-     WHERE t.is_active = 1 AND r.is_active = 1
+     WHERE t.is_active = 1
+       AND r.is_active = 1
+       AND UPPER(COALESCE(r.country_code, 'ZW')) = 'ZW'
      ORDER BY t.sort_order ASC, t.id ASC`
   );
+
+  const uniqueTiers = Array.from(
+    new Map(tiers.map((row) => [String(row.tier_key || '').trim().toLowerCase(), row])).values()
+  ).filter((row) => String(row.tier_key || '').trim());
 
   return {
     defaultPaymentMethod: 'cash',
     centerCoordinate: BULAWAYO_CENTER_COORDINATE,
-    tiers: tiers.map((row) => ({
+    tiers: uniqueTiers.map((row) => ({
       tierKey: row.tier_key,
       tierName: row.tier_name,
       pricePerKm: Number(row.price_per_km || 0),

@@ -111,6 +111,25 @@ export async function sendButtons(to, body, buttons) {
 }
 
 export async function sendList(to, body, buttonText, rows) {
+  const uniqueRows = [];
+  const seenIds = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const id = String(row?.id || '').trim().slice(0, 200);
+    const title = String(row?.title || '').trim().slice(0, 24);
+    if (!id || !title || seenIds.has(id)) continue;
+    seenIds.add(id);
+    uniqueRows.push({
+      id,
+      title,
+      description: row?.description ? String(row.description).trim().slice(0, 72) : undefined,
+    });
+    if (uniqueRows.length >= 10) break;
+  }
+
+  if (!uniqueRows.length) {
+    throw Object.assign(new Error('WhatsApp list requires at least one valid unique row'), { status: 400 });
+  }
+
   return sendWhatsAppPayload({
     to,
     type: 'interactive',
@@ -122,11 +141,7 @@ export async function sendList(to, body, buttonText, rows) {
         sections: [
           {
             title: 'Options',
-            rows: rows.slice(0, 10).map((row) => ({
-              id: row.id,
-              title: String(row.title || '').slice(0, 24),
-              description: row.description ? String(row.description).slice(0, 72) : undefined,
-            })),
+            rows: uniqueRows,
           },
         ],
       },
