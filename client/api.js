@@ -135,9 +135,19 @@ export async function apiFetch(path, options = {}, token) {
 
 export async function registerUser(token, payload) {
   const registrationCityPayload = await getRegistrationCityPayload().catch(() => ({}));
+  const explicitCountryCode = String(payload?.registrationCountryCode || '').trim().toUpperCase();
   return apiFetch(
     '/api/users/register',
-    { method: 'POST', body: JSON.stringify({ ...registrationCityPayload, ...(payload || {}) }) },
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...registrationCityPayload,
+        ...(payload || {}),
+        ...(['ZA', 'ZW'].includes(explicitCountryCode)
+          ? { registrationSource: 'manual_country_selection' }
+          : {}),
+      }),
+    },
     token,
   );
 }

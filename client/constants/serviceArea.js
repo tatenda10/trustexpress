@@ -12,8 +12,7 @@ export const GWERU_SERVICE_BOUNDS = {
   north: -19.28,
 };
 
-export const BULAWAYO_GEO_LOCK_ENABLED =
-  String(process.env.EXPO_PUBLIC_ENABLE_BULAWAYO_GEO_LOCK ?? 'true').toLowerCase() !== 'false';
+export const BULAWAYO_GEO_LOCK_ENABLED = true;
 
 export let SERVICE_AREA_LABEL = 'Bulawayo and Gweru';
 let activeCountryCode = 'ZW';
@@ -148,7 +147,6 @@ export function getServiceAreaForCoordinate(coordinate) {
 }
 
 export function isCoordinateInServiceArea(coordinate) {
-  if (!BULAWAYO_GEO_LOCK_ENABLED) return true;
   return Boolean(getServiceAreaForCoordinate(coordinate));
 }
 
@@ -157,8 +155,6 @@ export function isCoordinateInBulawayoServiceArea(coordinate) {
 }
 
 export function filterBulawayoSuggestions(suggestions = []) {
-  if (!BULAWAYO_GEO_LOCK_ENABLED) return Array.isArray(suggestions) ? suggestions : [];
-
   return (Array.isArray(suggestions) ? suggestions : []).filter((suggestion) => {
     if (!suggestion?.coordinate) return true;
     return isCoordinateInServiceArea(suggestion.coordinate);

@@ -25,6 +25,13 @@ import { query } from '../db/connection.js';
 
 const router = Router();
 
+function inferAccountCountryFromPhone(phoneNumber) {
+  const digits = String(phoneNumber || '').replace(/\D/g, '');
+  if (digits.startsWith('263')) return 'ZW';
+  if (digits.startsWith('27')) return 'ZA';
+  return null;
+}
+
 async function normalizeRegistrationCity(input = {}) {
   const latitude = Number(input.registrationLatitude ?? input.latitude);
   const longitude = Number(input.registrationLongitude ?? input.longitude);
@@ -59,7 +66,7 @@ async function saveRegistrationCity(userId, registrationCity) {
          registration_detected_at = COALESCE(registration_detected_at, CURRENT_TIMESTAMP),
          updated_at = CURRENT_TIMESTAMP
      WHERE clerk_user_id = ?
-       AND (registration_country_code IS NULL OR registration_country_code = '' OR registration_source = 'device_location' OR ? = 'manual_country_selection')`,
+       AND (registration_country_code IS NULL OR registration_country_code = '' OR ? = 'manual_country_selection')`,
     [
       registrationCity.city,
       registrationCity.countryCode,
@@ -213,15 +220,34 @@ router.post('/register', requireAuth, async (req, res) => {
   try {
     const { role, inviteToken, referrerEmail } = req.body || {};
     const requestedRole = normalizeRole(role);
-    const registrationCity = await normalizeRegistrationCity(req.body || {});
+    let registrationCity = await normalizeRegistrationCity(req.body || {});
     const acceptTermsAndPrivacy = req.body?.acceptTermsAndPrivacy === true;
     const [existingMysqlUser] = await query(
-      `SELECT role
+      `SELECT role, registration_country_code, registration_city, phone_number
        FROM users
        WHERE clerk_user_id = ?
        LIMIT 1`,
       [req.userId]
     );
+    const existingCountryCode = ['ZA', 'ZW'].includes(String(existingMysqlUser?.registration_country_code || '').toUpperCase())
+      ? String(existingMysqlUser.registration_country_code).toUpperCase()
+      : inferAccountCountryFromPhone(existingMysqlUser?.phone_number);
+    if (registrationCity?.source !== 'manual_country_selection' && existingCountryCode) {
+      const coordinate = Number.isFinite(Number(registrationCity?.latitude))
+        && Number.isFinite(Number(registrationCity?.longitude))
+        ? { latitude: Number(registrationCity.latitude), longitude: Number(registrationCity.longitude) }
+        : null;
+      const matchingArea = coordinate
+        ? await getServiceAreaForCoordinateFromDb(coordinate, existingCountryCode)
+        : null;
+      registrationCity = {
+        ...registrationCity,
+        countryCode: existingCountryCode,
+        city: matchingArea?.label || existingMysqlUser?.registration_city || null,
+        latitude: matchingArea ? coordinate.latitude : null,
+        longitude: matchingArea ? coordinate.longitude : null,
+      };
+    }
     if (normalizeRole(existingMysqlUser?.role) === 'driver' && requestedRole !== 'driver') {
       return res.status(409).json({
         error: 'This account is already registered as a driver. Please use a different account for passenger access.',
