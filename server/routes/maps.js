@@ -9,6 +9,14 @@ import {
 
 const router = Router();
 
+async function getUserCountryCode(userId) {
+  const [market] = await dbQuery(
+    'SELECT registration_country_code FROM users WHERE clerk_user_id = ? LIMIT 1',
+    [userId]
+  );
+  return String(market?.registration_country_code || '').toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+}
+
 // Track API calls for the configured maps providers.
 const apiCallStats = {
   directions: { count: 0, cacheHits: 0, errors: 0 },
@@ -87,13 +95,7 @@ router.post('/places/autocomplete', requireAuth, async (req, res) => {
       sessionToken,
       cacheTtlSeconds,
     } = req.body || {};
-    const [market] = await dbQuery(
-      'SELECT registration_country_code FROM users WHERE clerk_user_id = ? LIMIT 1',
-      [req.userId]
-    );
-    const countryCode = String(market?.registration_country_code || '').toUpperCase() === 'ZA'
-      ? 'ZA'
-      : 'ZW';
+    const countryCode = await getUserCountryCode(req.userId);
 
     const result = await fetchCachedPlaceAutocomplete({
       query,
@@ -132,11 +134,13 @@ router.post('/places/details', requireAuth, async (req, res) => {
       sessionToken,
       cacheTtlSeconds,
     } = req.body || {};
+    const countryCode = await getUserCountryCode(req.userId);
 
     const result = await fetchCachedPlaceDetails({
       placeId,
       sessionToken,
       cacheTtlSeconds,
+      countryCode,
     });
 
     if (result.cacheHit) {

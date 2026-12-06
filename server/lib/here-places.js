@@ -98,9 +98,12 @@ export function hasHerePlacesProvider() {
 export async function fetchHerePlaceAutocomplete({
   query,
   originCoordinate,
+  countryCode = 'ZW',
 }) {
   const normalizedQuery = normalizeQuery(query)
   const normalizedOrigin = normalizeCoordinate(originCoordinate)
+  const normalizedCountryCode = String(countryCode || '').toUpperCase() === 'ZA' ? 'ZA' : 'ZW'
+  const hereCountryCode = normalizedCountryCode === 'ZA' ? 'ZAF' : 'ZWE'
 
   if (normalizedQuery.length < 3) {
     return { suggestions: [], cacheHit: false }
@@ -109,7 +112,7 @@ export async function fetchHerePlaceAutocomplete({
   const params = new URLSearchParams({
     q: normalizedQuery,
     apiKey: getHereApiKey(),
-    in: 'countryCode:ZWE',
+    in: `countryCode:${hereCountryCode}`,
     limit: '6',
     lang: 'en-US',
   })
@@ -122,7 +125,7 @@ export async function fetchHerePlaceAutocomplete({
   const rawSuggestions = (Array.isArray(payload?.items) ? payload.items : [])
     .map((item, index) => mapHereItem(item, index, normalizedQuery, normalizedOrigin))
     .slice(0, 6)
-  const suggestions = await filterSuggestionsInServiceArea(rawSuggestions)
+  const suggestions = await filterSuggestionsInServiceArea(rawSuggestions, normalizedCountryCode)
 
   return { suggestions, cacheHit: false }
 }

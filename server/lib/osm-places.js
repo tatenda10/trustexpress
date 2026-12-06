@@ -95,8 +95,18 @@ function autocompleteCacheKey({ query, originCoordinate, countryCode }) {
   ].join('|');
 }
 
-function detailsCacheKey(placeId) {
-  return [BULAWAYO_GEO_LOCK_ENABLED ? 'bulawayo' : 'unbounded', String(placeId || '').trim()].join('|');
+function detailsCacheKey(placeId, countryCode) {
+  return [
+    BULAWAYO_GEO_LOCK_ENABLED ? 'service-area' : 'unbounded',
+    String(countryCode || 'ZW').toUpperCase(),
+    String(placeId || '').trim(),
+  ].join('|');
+}
+
+function parseIntersectionQuery(value) {
+  const parts = normalizeQuery(value).split(/\s+(?:and|&|at)\s+/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length !== 2 || parts.some((part) => part.length < 2)) return null;
+  return { first: parts[0], second: parts[1] };
 }
 
 function toPlaceId(item) {
@@ -242,7 +252,7 @@ export async function fetchCachedOsmPlaceAutocomplete({
       namedetails: '1',
     });
     if (BULAWAYO_GEO_LOCK_ENABLED) {
-      const bounds = await getCombinedServiceBoundsArray();
+      const bounds = await getCombinedServiceBoundsArray(normalizedCountryCode);
       params.set('viewbox', [bounds[0], bounds[3], bounds[2], bounds[1]].join(','));
       params.set('bounded', '1');
     } else if (normalizedOrigin) {
@@ -250,18 +260,27 @@ export async function fetchCachedOsmPlaceAutocomplete({
       params.set('bounded', '0');
     }
 
-    let payload = await fetchJson(`${baseUrl}/search?${params.toString()}`);
-    if (
-      normalizedCountryCode === 'ZA' &&
-      baseUrl !== DEFAULT_NOMINATIM_BASE_URL &&
-      (!Array.isArray(payload) || payload.length === 0)
-    ) {
+    let payload;
+    try {
+      payload = await fetchJson(`${baseUrl}/search?${params.toString()}`);
+    } catch (error) {
+      if (baseUrl === DEFAULT_NOMINATIM_BASE_URL) throw error;
+      console.warn('[osm-places] configured geocoder failed, trying public OSM', error?.message || error);
       payload = await fetchJson(`${DEFAULT_NOMINATIM_BASE_URL}/search?${params.toString()}`);
+    }
+    if (baseUrl !== DEFAULT_NOMINATIM_BASE_URL && (!Array.isArray(payload) || payload.length === 0)) {
+      payload = await fetchJson(`${DEFAULT_NOMINATIM_BASE_URL}/search?${params.toString()}`);
+    }
+    const intersectionQuery = parseIntersectionQuery(normalizedQuery);
+    if ((!Array.isArray(payload) || payload.length === 0) && intersectionQuery) {
+      const retryParams = new URLSearchParams(params);
+      retryParams.set('q', `${intersectionQuery.first} & ${intersectionQuery.second}`);
+      payload = await fetchJson(`${DEFAULT_NOMINATIM_BASE_URL}/search?${retryParams.toString()}`);
     }
     const rawSuggestions = (Array.isArray(payload) ? payload : [])
       .map((item, index) => mapSearchResult(item, index, normalizedQuery, normalizedOrigin))
       .slice(0, 6);
-    const suggestions = await filterSuggestionsInServiceArea(rawSuggestions);
+    const suggestions = await filterSuggestionsInServiceArea(rawSuggestions, normalizedCountryCode);
 
     setCached(autocompleteCache, cacheKey, suggestions);
     return suggestions;
@@ -280,9 +299,11 @@ export async function fetchCachedOsmPlaceAutocomplete({
 export async function fetchCachedOsmPlaceDetails({
   placeId,
   cacheTtlSeconds,
+  countryCode = 'ZW',
 }) {
   const normalizedPlaceId = String(placeId || '').trim();
-  const cacheKey = detailsCacheKey(normalizedPlaceId);
+  const normalizedCountryCode = String(countryCode || '').toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+  const cacheKey = detailsCacheKey(normalizedPlaceId, normalizedCountryCode);
 
   if (!normalizedPlaceId) {
     const error = new Error('placeId is required');
@@ -292,7 +313,7 @@ export async function fetchCachedOsmPlaceDetails({
 
   const ttlMs = clampCacheTtlMs(cacheTtlSeconds, DEFAULT_DETAILS_CACHE_TTL_MS);
   const cached = getCached(detailsCache, cacheKey, ttlMs);
-  if (cached && await isCoordinateInServiceAreaFromDb(cached.coordinate)) {
+  if (cached && await isCoordinateInServiceAreaFromDb(cached.coordinate, normalizedCountryCode)) {
     return { place: { ...cached, coordinate: { ...cached.coordinate } }, cacheHit: true };
   }
   if (cached) detailsCache.delete(cacheKey);
@@ -312,7 +333,17 @@ export async function fetchCachedOsmPlaceDetails({
       namedetails: '1',
     });
 
-    const payload = await fetchJson(`${baseUrl}/lookup?${params.toString()}`);
+    let payload;
+    try {
+      payload = await fetchJson(`${baseUrl}/lookup?${params.toString()}`);
+    } catch (error) {
+      if (baseUrl === DEFAULT_NOMINATIM_BASE_URL) throw error;
+      console.warn('[osm-places] configured details lookup failed, trying public OSM', error?.message || error);
+      payload = await fetchJson(`${DEFAULT_NOMINATIM_BASE_URL}/lookup?${params.toString()}`);
+    }
+    if (baseUrl !== DEFAULT_NOMINATIM_BASE_URL && (!Array.isArray(payload) || payload.length === 0)) {
+      payload = await fetchJson(`${DEFAULT_NOMINATIM_BASE_URL}/lookup?${params.toString()}`);
+    }
     const item = Array.isArray(payload) ? payload[0] : null;
     const place = item ? mapLookupResult(item) : null;
 
@@ -321,8 +352,8 @@ export async function fetchCachedOsmPlaceDetails({
       error.status = 502;
       throw error;
     }
-    if (!await isCoordinateInServiceAreaFromDb(place.coordinate)) {
-      const serviceAreaLabel = await getServiceAreaLabel();
+    if (!await isCoordinateInServiceAreaFromDb(place.coordinate, normalizedCountryCode)) {
+      const serviceAreaLabel = await getServiceAreaLabel(normalizedCountryCode);
       const error = new Error(`That place is outside the ${serviceAreaLabel} service area`);
       error.status = 422;
       throw error;

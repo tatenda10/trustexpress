@@ -8,33 +8,75 @@ import {
   fetchGooglePlaceDetails,
   hasGooglePlacesProvider,
 } from './google-places.js';
+import { fetchHerePlaceAutocomplete, hasHerePlacesProvider } from './here-places.js';
 import {
   cacheResolvedSuggestions,
   findCachedPlaceSuggestions,
   getCachedPlaceById,
   getCachedPlaceByProviderKey,
 } from './place-cache.js';
+import { getServiceAreaLabel, isCoordinateInServiceAreaFromDb } from './service-area.js';
 
 function normalizeQuery(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+async function assertPlaceInMarket(place, countryCode) {
+  const normalizedCountryCode = String(countryCode || '').toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+  if (place?.coordinate && await isCoordinateInServiceAreaFromDb(place.coordinate, normalizedCountryCode)) {
+    return place;
+  }
+  const serviceAreaLabel = await getServiceAreaLabel(normalizedCountryCode);
+  const error = new Error(`That place is outside the ${serviceAreaLabel} service area`);
+  error.status = 422;
+  throw error;
+}
+
 export function getPlacesProviderName() {
-  if (hasOsmPlacesProvider() && hasGooglePlacesProvider()) return 'osm+google';
-  if (hasOsmPlacesProvider()) return 'osm';
-  if (hasGooglePlacesProvider()) return 'google';
+  const providers = [];
+  if (hasOsmPlacesProvider()) providers.push('osm');
+  if (hasHerePlacesProvider()) providers.push('here');
+  if (hasGooglePlacesProvider()) providers.push('google');
+  if (providers.length) return providers.join('+');
   return 'none';
+}
+
+function isIntersectionQuery(value) {
+  return /\s(?:and|&|at)\s/i.test(normalizeQuery(value));
+}
+
+async function fetchAndCacheHereSuggestions(options, normalizedQuery) {
+  if (!hasHerePlacesProvider()) return null;
+  const hereResult = await fetchHerePlaceAutocomplete(options);
+  if (!Array.isArray(hereResult?.suggestions) || hereResult.suggestions.length === 0) return null;
+  const suggestions = await cacheResolvedSuggestions({
+    provider: 'here',
+    normalizedQuery,
+    suggestions: hereResult.suggestions,
+  });
+  return { suggestions, cacheHit: Boolean(hereResult.cacheHit) };
 }
 
 export async function fetchCachedPlaceAutocomplete(options) {
   const normalizedQuery = normalizeQuery(options?.query);
+  const intersectionSearch = isIntersectionQuery(normalizedQuery);
   const cachedSuggestions = await findCachedPlaceSuggestions({
     query: normalizedQuery,
     originCoordinate: options?.originCoordinate,
     countryCode: options?.countryCode,
   });
-  if (cachedSuggestions.length > 0) {
+  const cachedHasIntersection = cachedSuggestions.some((suggestion) => isIntersectionQuery(suggestion?.title));
+  if (cachedSuggestions.length > 0 && (!intersectionSearch || cachedHasIntersection)) {
     return { suggestions: cachedSuggestions, cacheHit: true };
+  }
+
+  if (intersectionSearch && hasHerePlacesProvider()) {
+    try {
+      const hereResult = await fetchAndCacheHereSuggestions(options, normalizedQuery);
+      if (hereResult) return hereResult;
+    } catch (error) {
+      console.warn('[maps-places] HERE intersection search failed, trying OSM', error?.message || error);
+    }
   }
 
   if (hasOsmPlacesProvider()) {
@@ -53,6 +95,15 @@ export async function fetchCachedPlaceAutocomplete(options) {
       }
     } catch (error) {
       console.warn('[maps-places] OSM autocomplete failed, trying Google fallback', error?.message || error);
+    }
+  }
+
+  if (hasHerePlacesProvider()) {
+    try {
+      const hereResult = await fetchAndCacheHereSuggestions(options, normalizedQuery);
+      if (hereResult) return hereResult;
+    } catch (error) {
+      console.warn('[maps-places] HERE autocomplete failed, trying Google fallback', error?.message || error);
     }
   }
 
@@ -83,18 +134,22 @@ export async function fetchCachedPlaceAutocomplete(options) {
 export async function fetchCachedPlaceDetails(options) {
   const cachedPlace = await getCachedPlaceById(options?.placeId);
   if (cachedPlace) {
-    return { place: cachedPlace, cacheHit: true };
+    return { place: await assertPlaceInMarket(cachedPlace, options?.countryCode), cacheHit: true };
   }
 
   const normalizedPlaceId = String(options?.placeId || '').trim();
   if (normalizedPlaceId) {
     const cachedOsmPlace = await getCachedPlaceByProviderKey('osm', normalizedPlaceId);
     if (cachedOsmPlace?.place) {
-      return { place: cachedOsmPlace.place, cacheHit: true };
+      return { place: await assertPlaceInMarket(cachedOsmPlace.place, options?.countryCode), cacheHit: true };
     }
     const cachedGooglePlace = await getCachedPlaceByProviderKey('google', normalizedPlaceId);
     if (cachedGooglePlace?.place) {
-      return { place: cachedGooglePlace.place, cacheHit: true };
+      return { place: await assertPlaceInMarket(cachedGooglePlace.place, options?.countryCode), cacheHit: true };
+    }
+    const cachedHerePlace = await getCachedPlaceByProviderKey('here', normalizedPlaceId);
+    if (cachedHerePlace?.place) {
+      return { place: await assertPlaceInMarket(cachedHerePlace.place, options?.countryCode), cacheHit: true };
     }
   }
 
@@ -132,7 +187,10 @@ export async function fetchCachedPlaceDetails(options) {
 
   if (hasGooglePlacesProvider() && normalizedPlaceId) {
     try {
-      const googleResult = await fetchGooglePlaceDetails({ placeId: normalizedPlaceId });
+      const googleResult = await fetchGooglePlaceDetails({
+        placeId: normalizedPlaceId,
+        countryCode: options?.countryCode,
+      });
       if (googleResult?.place) {
         const savedSuggestions = await cacheResolvedSuggestions({
           provider: 'google',

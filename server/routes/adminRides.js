@@ -206,7 +206,7 @@ function normalizePanicCasePriority(value) {
 
 router.get('/dispatch/options', requireAdminAuth, requirePermission('ride_ops.read'), async (req, res) => {
   try {
-    return res.json(await listDispatchRideOptions());
+    return res.json(await listDispatchRideOptions(req.query?.countryCode));
   } catch (err) {
     console.error('GET /api/admin/rides/dispatch/options', err);
     return res.status(500).json({ error: err?.message || 'Could not load booking options' });
@@ -241,7 +241,7 @@ router.post('/dispatch/place-details', requireAdminAuth, requirePermission('ride
 
 router.get('/dispatch/passenger', requireAdminAuth, requirePermission('ride_ops.read'), async (req, res) => {
   try {
-    return res.json(await lookupDispatchPassenger(req.query?.phone));
+    return res.json(await lookupDispatchPassenger(req.query?.phone, req.query?.countryCode));
   } catch (err) {
     console.error('GET /api/admin/rides/dispatch/passenger', err);
     return res.status(err?.status || 500).json({ error: err?.message || 'Could not look up passenger' });
@@ -259,6 +259,7 @@ router.post('/dispatch/quote', requireAdminAuth, requirePermission('ride_ops.rea
       selectedTierKey: req.body?.selectedTierKey || req.body?.tierKey,
       passengerCount: req.body?.passengerCount,
       paymentMethod: req.body?.paymentMethod,
+      countryCode: req.body?.countryCode,
     });
     return res.json({ quote });
   } catch (err) {
@@ -281,6 +282,7 @@ router.post('/dispatch', requireAdminAuth, requirePermission('ride_ops.read'), a
       passengerCount: req.body?.passengerCount,
       paymentMethod: req.body?.paymentMethod,
       adminUserId: req.admin?.id,
+      countryCode: req.body?.countryCode,
     });
     return res.status(201).json(data);
   } catch (err) {

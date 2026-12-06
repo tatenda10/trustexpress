@@ -3,7 +3,7 @@ import { createDispatchRide, listDispatchRideOptions, quoteDispatchRide } from '
 import { query } from '../../db/connection.js';
 import { assignAcceptedDriverToRide } from '../assign-ride-driver.js';
 import { buildPassengerSafetyPinPayload } from '../ride-safety-pin.js';
-import { normalizeZimbabwePhoneNumber } from '../phone-number.js';
+import { normalizePhoneNumber } from '../phone-number.js';
 import { emitRideRequestRemovedFromDriver, emitRideStatusToDriver, emitRideStatusToPassenger } from '../realtime.js';
 import { createSupportMessage, getOrCreateSupportThreadForUser } from '../support-chat.js';
 import {
@@ -20,8 +20,26 @@ const TIER_ACTION_PREFIX = 'tier:';
 const SUPPORT_RIDE_PREFIX = 'support_ride:';
 const LOST_ITEM_MAX_LENGTH = 2000;
 
+function countryCodeForPhone(rawPhone) {
+  return String(rawPhone || '').replace(/\D/g, '').startsWith('27') ? 'ZA' : 'ZW';
+}
+
+function normalizeCountryCode(value, rawPhone = null) {
+  const normalized = String(value || '').trim().toUpperCase();
+  if (normalized === 'ZA' || normalized === 'ZW') return normalized;
+  return countryCodeForPhone(rawPhone);
+}
+
+function currencyForCountry(countryCode) {
+  return normalizeCountryCode(countryCode) === 'ZA' ? 'ZAR' : 'USD';
+}
+
+function formatMarketAmount(amount, currencyCode) {
+  return `${String(currencyCode || 'USD').toUpperCase()} ${Number(amount || 0).toFixed(2)}`;
+}
+
 function normalizePhone(rawPhone) {
-  const normalized = normalizeZimbabwePhoneNumber(rawPhone);
+  const normalized = normalizePhoneNumber(rawPhone, countryCodeForPhone(rawPhone));
   if (normalized.ok) return normalized.e164Phone.replace('+', '');
   return String(rawPhone || '').replace(/\D/g, '');
 }
@@ -103,8 +121,12 @@ async function askRegistrationName(phone) {
   );
 }
 
-async function askRegistrationCity(phone) {
-  await sendText(phone, 'Which city are you registering from? Example: Harare, Bulawayo, Gweru');
+async function askRegistrationCity(phone, countryCode = null) {
+  const country = normalizeCountryCode(countryCode, phone);
+  const examples = country === 'ZA'
+    ? 'Johannesburg, Pretoria, Cape Town'
+    : 'Harare, Bulawayo, Gweru';
+  await sendText(phone, `Which city are you registering from? Example: ${examples}`);
 }
 
 async function askRegistrationTerms(phone) {
@@ -122,7 +144,8 @@ async function askRegistrationTerms(phone) {
 }
 
 async function findPassengerByWhatsAppPhone(phone) {
-  const normalized = normalizeZimbabwePhoneNumber(phone);
+  const countryCode = countryCodeForPhone(phone);
+  const normalized = normalizePhoneNumber(phone, countryCode);
   if (!normalized.ok) {
     return {
       found: false,
@@ -136,13 +159,14 @@ async function findPassengerByWhatsAppPhone(phone) {
   }
   const compactE164 = normalized.e164Phone.replace('+', '');
   const rows = await query(
-    `SELECT clerk_user_id, first_name, last_name, phone_number
+    `SELECT clerk_user_id, first_name, last_name, phone_number, registration_country_code
      FROM users
      WHERE role = 'passenger'
        AND phone_number IN (?, ?, ?)
+       AND COALESCE(registration_country_code, 'ZW') = ?
      ORDER BY phone_verified_at DESC, updated_at DESC
      LIMIT 1`,
-    [normalized.localPhone, normalized.e164Phone, compactE164]
+    [normalized.localPhone, normalized.e164Phone, compactE164, countryCode]
   );
   const user = rows[0] || null;
   return {
@@ -153,11 +177,14 @@ async function findPassengerByWhatsAppPhone(phone) {
     compactE164,
     passengerUserId: user?.clerk_user_id || null,
     passengerName: user ? getPassengerNameFromUser(user) : null,
+    countryCode: normalizeCountryCode(user?.registration_country_code || countryCode, phone),
+    currencyCode: currencyForCountry(user?.registration_country_code || countryCode),
   };
 }
 
 async function createWhatsAppPassenger({ phone, fullName, city }) {
-  const normalized = normalizeZimbabwePhoneNumber(phone);
+  const countryCode = countryCodeForPhone(phone);
+  const normalized = normalizePhoneNumber(phone, countryCode);
   if (!normalized.ok) {
     const error = new Error(normalized.error);
     error.status = 400;
@@ -178,7 +205,7 @@ async function createWhatsAppPassenger({ phone, fullName, city }) {
        registration_country_code,
        registration_source,
        registration_detected_at
-     ) VALUES (?, ?, ?, 'passenger', ?, CURRENT_TIMESTAMP, ?, 'ZW', 'whatsapp', CURRENT_TIMESTAMP)
+     ) VALUES (?, ?, ?, 'passenger', ?, CURRENT_TIMESTAMP, ?, ?, 'whatsapp', CURRENT_TIMESTAMP)
      ON DUPLICATE KEY UPDATE
        first_name = VALUES(first_name),
        last_name = VALUES(last_name),
@@ -186,7 +213,7 @@ async function createWhatsAppPassenger({ phone, fullName, city }) {
        phone_number = VALUES(phone_number),
        phone_verified_at = COALESCE(phone_verified_at, CURRENT_TIMESTAMP),
        registration_city = VALUES(registration_city),
-       registration_country_code = 'ZW',
+       registration_country_code = VALUES(registration_country_code),
        registration_source = COALESCE(registration_source, 'whatsapp'),
        registration_detected_at = COALESCE(registration_detected_at, CURRENT_TIMESTAMP),
        updated_at = CURRENT_TIMESTAMP`,
@@ -196,6 +223,7 @@ async function createWhatsAppPassenger({ phone, fullName, city }) {
       lastName || 'Passenger',
       normalized.localPhone,
       safeCity || null,
+      countryCode,
     ]
   );
   return {
@@ -204,6 +232,8 @@ async function createWhatsAppPassenger({ phone, fullName, city }) {
     localPhone: normalized.localPhone,
     e164Phone: normalized.e164Phone,
     city: safeCity || null,
+    countryCode,
+    currencyCode: currencyForCountry(countryCode),
   };
 }
 
@@ -215,6 +245,9 @@ async function ensurePassengerSession(phone, session) {
       passengerUserId: payload.passengerUserId,
       passengerName: payload.passengerName,
       localPhone: payload.localPhone,
+      e164Phone: payload.e164Phone || null,
+      countryCode: normalizeCountryCode(payload.countryCode, phone),
+      currencyCode: payload.currencyCode || currencyForCountry(payload.countryCode || countryCodeForPhone(phone)),
     };
   }
   const match = await findPassengerByWhatsAppPhone(phone);
@@ -234,6 +267,8 @@ async function ensurePassengerSession(phone, session) {
     passengerName: match.passengerName,
     localPhone: match.localPhone,
     e164Phone: match.e164Phone,
+    countryCode: match.countryCode,
+    currencyCode: match.currencyCode,
   };
   await saveSession(session);
   return { registered: true, ...session.payload };
@@ -305,7 +340,8 @@ async function createWhatsAppSupportThreadMessage({ passenger, phone, subject, m
 
 async function listRecentSupportRides(passengerUserId) {
   const rows = await query(
-    `SELECT id, public_id, pickup_label, dropoff_label, status, requested_at, final_estimated_amount, estimated_amount
+    `SELECT id, public_id, pickup_label, dropoff_label, status, requested_at,
+            final_estimated_amount, estimated_amount, currency_code
      FROM ride_requests
      WHERE passenger_user_id = ?
      ORDER BY requested_at DESC, id DESC
@@ -559,8 +595,8 @@ async function askPickup(phone) {
   await sendLocationRequest(phone, 'Please share your pickup location pin.');
 }
 
-async function askRideType(phone) {
-  const options = await listDispatchRideOptions();
+async function askRideType(phone, countryCode = null) {
+  const options = await listDispatchRideOptions(normalizeCountryCode(countryCode, phone));
   const tiers = Array.isArray(options?.tiers) ? options.tiers : [];
   if (!tiers.length) {
     await sendText(phone, 'No active ride types are available right now. Please try again later.');
@@ -593,17 +629,23 @@ async function askPassengerCount(phone) {
   ]);
 }
 
-async function askPaymentMethod(phone) {
-  await sendButtons(phone, 'Choose payment method:', [
-    { id: 'pay_cash', title: 'Cash' },
-    { id: 'pay_wallet', title: 'Wallet' },
-    { id: 'pay_smilepay', title: 'Smile & Pay' },
-  ]);
+async function askPaymentMethod(phone, countryCode = null) {
+  const country = normalizeCountryCode(countryCode, phone);
+  const methods = country === 'ZA'
+    ? [
+        { id: 'pay_cash', title: 'Cash' },
+        { id: 'pay_online', title: 'Pay Online' },
+      ]
+    : [
+        { id: 'pay_cash', title: 'Cash' },
+        { id: 'pay_wallet', title: 'Wallet' },
+        { id: 'pay_smilepay', title: 'Smile & Pay' },
+      ];
+  await sendButtons(phone, 'Choose payment method:', methods);
 }
 
 function paymentFromAction(action) {
-  if (action === 'pay_wallet') return 'wallet';
-  if (action === 'pay_smilepay') return 'smilepay';
+  if (['pay_wallet', 'pay_smilepay', 'pay_online'].includes(action)) return 'online';
   return 'cash';
 }
 
@@ -675,6 +717,7 @@ async function quoteAndAskConfirmation(phone, session) {
     selectedTierKey: payload.selectedTierKey || DEFAULT_TIER_KEY,
     passengerCount: payload.passengerCount,
     paymentMethod: payload.paymentMethod,
+    countryCode: normalizeCountryCode(payload.countryCode, phone),
   });
 
   session.payload = { ...payload, quote };
@@ -693,7 +736,7 @@ async function quoteAndAskConfirmation(phone, session) {
   await sendButtons(
     phone,
     [
-      `Ride estimate: USD ${Number(quote.estimatedAmount || 0).toFixed(2)}`,
+      `Ride estimate: ${formatMarketAmount(quote.estimatedAmount, quote.currencyCode)}`,
       `From: ${quote.pickupLabel}`,
       `To: ${quote.dropoffLabel}`,
       `Distance: ${Number(quote.distanceKm || 0).toFixed(1)} km`,
@@ -713,7 +756,8 @@ async function quoteAndAskConfirmation(phone, session) {
 
 async function confirmRide(phone, session) {
   const payload = session.payload || {};
-  const passengerPhone = normalizeZimbabwePhoneNumber(payload.localPhone || phone);
+  const countryCode = normalizeCountryCode(payload.countryCode, phone);
+  const passengerPhone = normalizePhoneNumber(payload.e164Phone || payload.localPhone || phone, countryCode);
   logFlow('confirm:phone_normalized', {
     phone,
     ok: passengerPhone.ok,
@@ -724,7 +768,7 @@ async function confirmRide(phone, session) {
   if (!passengerPhone.ok) {
     await sendText(
       phone,
-      'We could not read a valid Zimbabwe WhatsApp phone number for this chat. Please contact support to complete this booking.'
+      `We could not read a valid ${countryCode === 'ZA' ? 'South African' : 'Zimbabwean'} WhatsApp phone number for this chat. Please contact support to complete this booking.`
     );
     return;
   }
@@ -745,6 +789,7 @@ async function confirmRide(phone, session) {
     paymentMethod: payload.paymentMethod,
     bookingSource: 'whatsapp',
     passengerUserId: payload.passengerUserId || `whatsapp:${phone}`,
+    countryCode,
   });
 
   session.state = 'ride_requested';
@@ -767,7 +812,7 @@ async function confirmRide(phone, session) {
     phone,
     [
       `Ride requested: ${result.rideRequest.publicId}`,
-      `Fare estimate: USD ${Number(result.rideRequest.estimatedAmount || 0).toFixed(2)}`,
+      `Fare estimate: ${formatMarketAmount(result.rideRequest.estimatedAmount, result.rideRequest.currencyCode)}`,
       `Drivers notified: ${result.rideRequest.nearbyDriverCount}`,
       'We will send updates here when a driver accepts.',
     ].join('\n')
@@ -1045,7 +1090,8 @@ async function sendMyRides(phone, session) {
   }
 
   const rows = await query(
-    `SELECT id, public_id, pickup_label, dropoff_label, status, requested_at, final_estimated_amount, estimated_amount
+    `SELECT id, public_id, pickup_label, dropoff_label, status, requested_at,
+            final_estimated_amount, estimated_amount, currency_code
      FROM ride_requests
      WHERE passenger_user_id = ?
      ORDER BY requested_at DESC, id DESC
@@ -1064,7 +1110,10 @@ async function sendMyRides(phone, session) {
       ...rows.map((ride) => [
         `${ride.public_id || `#${ride.id}`} - ${ride.status}`,
         `${ride.pickup_label || 'Pickup'} → ${ride.dropoff_label || 'Drop-off'}`,
-        `Fare: USD ${Number(ride.final_estimated_amount || ride.estimated_amount || 0).toFixed(2)}`,
+        `Fare: ${formatMarketAmount(
+          ride.final_estimated_amount || ride.estimated_amount || 0,
+          ride.currency_code || passenger.currencyCode
+        )}`,
       ].join('\n')),
     ].join('\n\n')
   );
@@ -1179,14 +1228,14 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
       };
       session.state = 'registration_awaiting_city';
       await saveSession(session);
-      await askRegistrationCity(phone);
+      await askRegistrationCity(phone, session.payload?.countryCode || countryCodeForPhone(phone));
       return;
     }
 
     if (session.state === 'registration_awaiting_city') {
       const city = normalizeCity(message?.text?.body);
       if (city.length < 2) {
-        await askRegistrationCity(phone);
+        await askRegistrationCity(phone, session.payload?.countryCode || countryCodeForPhone(phone));
         return;
       }
       session.payload = {
@@ -1220,6 +1269,8 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         localPhone: registered.localPhone,
         e164Phone: registered.e164Phone,
         registrationCity: registered.city,
+        countryCode: registered.countryCode,
+        currencyCode: registered.currencyCode,
       };
       await saveSession(session);
       await sendText(phone, `Registration complete. Welcome ${registered.passengerName} 👋`);
@@ -1242,6 +1293,8 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         passengerName: passenger.passengerName,
         localPhone: passenger.localPhone,
         e164Phone: passenger.e164Phone,
+        countryCode: passenger.countryCode,
+        currencyCode: passenger.currencyCode,
       };
       await saveSession(session);
       await sendKnownPassengerMenu(phone, passenger.passengerName);
@@ -1300,10 +1353,12 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         passengerName: passenger.passengerName,
         localPhone: passenger.localPhone,
         e164Phone: passenger.e164Phone,
+        countryCode: passenger.countryCode,
+        currencyCode: passenger.currencyCode,
       };
       await saveSession(session);
       logFlow('state:book_ride', { phone, nextState: session.state });
-      await askRideType(phone);
+      await askRideType(phone, passenger.countryCode);
       return;
     }
 
@@ -1335,7 +1390,7 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
     if (session.state === 'awaiting_ride_type') {
       const selectedTierKey = tierKeyFromAction(action);
       if (!selectedTierKey) {
-        await askRideType(phone);
+        await askRideType(phone, session.payload?.countryCode);
         return;
       }
       session.payload = { ...session.payload, selectedTierKey };
@@ -1422,13 +1477,13 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         nextState: session.state,
         payload: summarizePayload(session.payload),
       });
-      await askPaymentMethod(phone);
+      await askPaymentMethod(phone, session.payload?.countryCode);
       return;
     }
 
     if (session.state === 'awaiting_payment_method') {
-      if (!['pay_cash', 'pay_wallet', 'pay_smilepay'].includes(action)) {
-        await askPaymentMethod(phone);
+      if (!['pay_cash', 'pay_wallet', 'pay_smilepay', 'pay_online'].includes(action)) {
+        await askPaymentMethod(phone, session.payload?.countryCode);
         return;
       }
       session.payload = { ...session.payload, paymentMethod: paymentFromAction(action) };
@@ -1442,7 +1497,7 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         session.state = 'awaiting_ride_type';
         await saveSession(session);
         await sendText(phone, 'Please choose your ride type before we calculate the fare.');
-        await askRideType(phone);
+        await askRideType(phone, session.payload?.countryCode);
         return;
       }
       await saveSession(session);

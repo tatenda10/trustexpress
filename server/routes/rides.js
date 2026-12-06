@@ -622,6 +622,7 @@ export async function loadEligibleDriversForRide({
   pickupPoint,
   estimatedAmount,
   tierKey,
+  countryCode = null,
   radiusKm = DRIVER_REQUEST_RADIUS_KM,
   excludeDriverIds = [],
   limit = MAX_DRIVER_OFFERS,
@@ -638,13 +639,17 @@ export async function loadEligibleDriversForRide({
       AND active_hire.status IN ('confirmed', 'driver_arrived', 'in_progress')
      LEFT JOIN driver_identity di
        ON BINARY di.driver_user_id = BINARY da.driver_user_id
+     LEFT JOIN users driver_user
+       ON BINARY driver_user.clerk_user_id = BINARY da.driver_user_id
      WHERE da.is_online = 1
        AND da.current_lat IS NOT NULL
        AND da.current_lng IS NOT NULL
        AND active_ride.id IS NULL
        AND active_hire.id IS NULL
        AND COALESCE(di.driver_kind, 'standard') <> 'truck'
-     ORDER BY da.updated_at DESC`
+       AND (? IS NULL OR COALESCE(driver_user.registration_country_code, 'ZW') = ?)
+     ORDER BY da.updated_at DESC`,
+    [countryCode, countryCode]
   );
 
   const candidateRows = availabilityRows.filter((row) => !excluded.has(String(row.driver_user_id)));
@@ -1370,6 +1375,7 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       pickupPoint,
       estimatedAmount: authoritativeAmount,
       tierKey: tier.tier_key,
+      countryCode: passengerCountryCode,
     });
     // Skip Clerk profile-image lookups on the critical path; waiting UI does not need them.
     const nearbyDrivers = nearbyDriversBase.map((driver) => ({
@@ -3327,6 +3333,7 @@ async function expandOfferForRide(ride) {
     pickupPoint,
     estimatedAmount: Number(ride.original_estimated_amount || ride.estimated_amount || 0),
     tierKey: ride.requested_tier_key,
+    countryCode: ride.country_code || null,
     radiusKm,
     excludeDriverIds: offeredIds,
     limit: Math.min(RIDE_OFFER_WAVE_BATCH_SIZE, remainingCapacity),
@@ -3426,6 +3433,7 @@ export async function expandOpenRideOffers() {
          r.original_estimated_amount,
          r.final_estimated_amount,
          r.payment_method,
+         r.country_code,
          r.requested_at,
          TIMESTAMPDIFF(SECOND, r.requested_at, CURRENT_TIMESTAMP) AS elapsed_seconds
        FROM ride_requests r

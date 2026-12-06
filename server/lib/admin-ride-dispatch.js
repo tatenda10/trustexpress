@@ -5,10 +5,14 @@ import { toAppUser } from './users.js';
 import { fetchCachedDirections } from './maps-directions.js';
 import { fetchCachedPlaceAutocomplete, fetchCachedPlaceDetails } from './maps-places.js';
 import { normalizePaymentMethod } from './payment-method.js';
-import { normalizeZimbabwePhoneNumber } from './phone-number.js';
+import { normalizePhoneNumber } from './phone-number.js';
 import { getTierMaxPassengerCount, parseRequiredPassengerCount } from './ride-passenger-count.js';
 import { sanitizeIntermediateStops, stringifyIntermediateStops } from './ride-stops.js';
-import { getServiceAreaLabel, isCoordinateInServiceAreaFromDb, BULAWAYO_CENTER_COORDINATE } from './service-area.js';
+import {
+  BULAWAYO_CENTER_COORDINATE,
+  getServiceAreaForCoordinateFromDb,
+  listActiveServiceAreas,
+} from './service-area.js';
 import { emitRideRequestToDriver } from './realtime.js';
 import {
   calculateTierFare,
@@ -31,7 +35,31 @@ function calculateTierFarePreview(tier, distanceKm) {
   return calculateTierFare(tier, distanceKm);
 }
 
-export async function listDispatchRideOptions() {
+function normalizeCountryCode(value) {
+  return String(value || '').trim().toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+}
+
+function currencyForCountry(countryCode) {
+  return normalizeCountryCode(countryCode) === 'ZA' ? 'ZAR' : 'USD';
+}
+
+async function getCountryServiceAreas(countryCode) {
+  const normalizedCountryCode = normalizeCountryCode(countryCode);
+  const areas = await listActiveServiceAreas();
+  return areas.filter((area) => normalizeCountryCode(area.countryCode) === normalizedCountryCode);
+}
+
+async function getCountryServiceAreaLabel(countryCode) {
+  const areas = await getCountryServiceAreas(countryCode);
+  const labels = areas.map((area) => area.label).filter(Boolean);
+  if (!labels.length) return normalizeCountryCode(countryCode) === 'ZA' ? 'South Africa' : 'Zimbabwe';
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`;
+}
+
+export async function listDispatchRideOptions(countryCode = 'ZW') {
+  const normalizedCountryCode = normalizeCountryCode(countryCode);
   const tiers = await query(
     `SELECT
        t.tier_key,
@@ -39,22 +67,30 @@ export async function listDispatchRideOptions() {
        t.price_per_km,
        t.base_fare,
        t.per_minute_rate,
-       t.minimum_fare
+       t.minimum_fare,
+       r.currency_code
      FROM operating_region_pricing_tiers t
      INNER JOIN operating_regions r ON r.id = t.region_id
      WHERE t.is_active = 1
        AND r.is_active = 1
-       AND UPPER(COALESCE(r.country_code, 'ZW')) = 'ZW'
-     ORDER BY t.sort_order ASC, t.id ASC`
+       AND UPPER(COALESCE(r.country_code, 'ZW')) = ?
+     ORDER BY t.sort_order ASC, t.id ASC`,
+    [normalizedCountryCode]
   );
 
   const uniqueTiers = Array.from(
     new Map(tiers.map((row) => [String(row.tier_key || '').trim().toLowerCase(), row])).values()
   ).filter((row) => String(row.tier_key || '').trim());
 
+  const serviceAreas = await getCountryServiceAreas(normalizedCountryCode);
+  const centerCoordinate = serviceAreas[0]?.centerCoordinate || BULAWAYO_CENTER_COORDINATE;
+  const currencyCode = tiers[0]?.currency_code || currencyForCountry(normalizedCountryCode);
+
   return {
     defaultPaymentMethod: 'cash',
-    centerCoordinate: BULAWAYO_CENTER_COORDINATE,
+    countryCode: normalizedCountryCode,
+    currencyCode,
+    centerCoordinate,
     tiers: uniqueTiers.map((row) => ({
       tierKey: row.tier_key,
       tierName: row.tier_name,
@@ -80,8 +116,11 @@ export async function loadDispatchPlaceDetails(placeId) {
   return result?.place || null;
 }
 
-export async function lookupDispatchPassenger(phoneValue) {
-  const phone = normalizeZimbabwePhoneNumber(phoneValue);
+export async function lookupDispatchPassenger(phoneValue, countryCode = null) {
+  const normalizedCountryCode = normalizeCountryCode(
+    countryCode || (String(phoneValue || '').replace(/\D/g, '').startsWith('27') ? 'ZA' : 'ZW')
+  );
+  const phone = normalizePhoneNumber(phoneValue, normalizedCountryCode);
   if (!phone.ok) {
     const error = new Error(phone.error);
     error.status = 400;
@@ -94,9 +133,10 @@ export async function lookupDispatchPassenger(phoneValue) {
       `SELECT clerk_user_id, first_name, last_name, phone_number, email
        FROM users
        WHERE phone_number IN (?, ?, ?)
+         AND COALESCE(registration_country_code, 'ZW') = ?
        ORDER BY updated_at DESC
        LIMIT 1`,
-      [phone.localPhone, phone.e164Phone, phone.e164Phone.replace('+', '')]
+      [phone.localPhone, phone.e164Phone, phone.e164Phone.replace('+', ''), normalizedCountryCode]
     )
     mysqlUser = rows[0] || null
   } catch {
@@ -105,8 +145,9 @@ export async function lookupDispatchPassenger(phoneValue) {
         `SELECT clerk_user_id, phone_number, email
          FROM users
          WHERE phone_number IN (?, ?)
+           AND COALESCE(registration_country_code, 'ZW') = ?
          LIMIT 1`,
-        [phone.localPhone, phone.e164Phone]
+        [phone.localPhone, phone.e164Phone, normalizedCountryCode]
       )
       mysqlUser = rows[0] || null
     } catch {
@@ -136,6 +177,8 @@ export async function lookupDispatchPassenger(phoneValue) {
       e164Phone: phone.e164Phone,
       name: '',
       passengerUserId: null,
+      countryCode: normalizedCountryCode,
+      currencyCode: currencyForCountry(normalizedCountryCode),
     };
   }
 
@@ -146,6 +189,8 @@ export async function lookupDispatchPassenger(phoneValue) {
     name: fullName || 'Passenger',
     passengerUserId: appUser?.clerk_user_id || mysqlUser?.clerk_user_id || null,
     email: appUser?.email || mysqlUser?.email || null,
+    countryCode: normalizedCountryCode,
+    currencyCode: currencyForCountry(normalizedCountryCode),
   };
 }
 
@@ -158,11 +203,13 @@ async function buildDispatchQuote({
   selectedTierKey,
   passengerCount,
   paymentMethod: paymentMethodRaw,
+  countryCode = 'ZW',
 }) {
+  const normalizedCountryCode = normalizeCountryCode(countryCode);
   const pickupPoint = toCoordinate(pickupCoordinate);
   const dropoffPoint = toCoordinate(dropoffCoordinate);
   const normalizedIntermediateStops = sanitizeIntermediateStops(intermediateStops);
-  const tier = await loadPassengerTier(selectedTierKey);
+  const tier = await loadPassengerTier(selectedTierKey, normalizedCountryCode);
   const paymentMethod = normalizePaymentMethod(paymentMethodRaw) || 'cash';
 
   if (!String(pickupLabel || '').trim() || !String(dropoffLabel || '').trim() || !tier) {
@@ -175,14 +222,26 @@ async function buildDispatchQuote({
     error.status = 400;
     throw error;
   }
-  const serviceAreaLabel = await getServiceAreaLabel();
-  if (!await isCoordinateInServiceAreaFromDb(pickupPoint) || !await isCoordinateInServiceAreaFromDb(dropoffPoint)) {
+  const serviceAreaLabel = await getCountryServiceAreaLabel(normalizedCountryCode);
+  const [pickupServiceArea, dropoffServiceArea] = await Promise.all([
+    getServiceAreaForCoordinateFromDb(pickupPoint),
+    getServiceAreaForCoordinateFromDb(dropoffPoint),
+  ]);
+  if (
+    !pickupServiceArea
+    || !dropoffServiceArea
+    || normalizeCountryCode(pickupServiceArea.countryCode) !== normalizedCountryCode
+    || normalizeCountryCode(dropoffServiceArea.countryCode) !== normalizedCountryCode
+  ) {
     const error = new Error(`Trust Express currently supports rides within ${serviceAreaLabel}.`);
     error.status = 422;
     throw error;
   }
   const stopsInServiceArea = await Promise.all(
-    normalizedIntermediateStops.map((stop) => isCoordinateInServiceAreaFromDb(stop.coordinate))
+    normalizedIntermediateStops.map(async (stop) => {
+      const area = await getServiceAreaForCoordinateFromDb(stop.coordinate);
+      return Boolean(area) && normalizeCountryCode(area.countryCode) === normalizedCountryCode;
+    })
   );
   if (stopsInServiceArea.some((ok) => !ok)) {
     const error = new Error(`All stops must be inside ${serviceAreaLabel}.`);
@@ -221,6 +280,12 @@ async function buildDispatchQuote({
   const distanceKm = Number(authoritativeRoute?.distanceKm || 0);
   const durationMinutes = Number(authoritativeRoute?.durationMinutes || 0);
   if (distanceKm <= 0 || !Number.isFinite(distanceKm)) {
+    console.warn('[admin.dispatch] invalid directions result', {
+      countryCode: normalizedCountryCode,
+      pickupPoint,
+      dropoffPoint,
+      route: authoritativeRoute,
+    });
     const error = new Error('Could not calculate the road distance for this trip. Please try again.');
     error.status = 422;
     throw error;
@@ -240,6 +305,8 @@ async function buildDispatchQuote({
     distanceKm,
     durationMinutes,
     estimatedAmount,
+    countryCode: normalizedCountryCode,
+    currencyCode: tier.currency_code || currencyForCountry(normalizedCountryCode),
   };
 }
 
@@ -257,6 +324,8 @@ export async function quoteDispatchRide(payload) {
     surgeName: quote.tier.surge_name || null,
     passengerCount: quote.partySize,
     paymentMethod: quote.paymentMethod,
+    countryCode: quote.countryCode,
+    currencyCode: quote.currencyCode,
   };
 }
 
@@ -274,6 +343,8 @@ async function insertDispatchedRide({
     passengerUserId,
     passengerName,
     passengerPhone,
+    quote.countryCode,
+    quote.currencyCode,
     quote.partySize,
     quote.tier.tier_key,
     quote.tier.tier_name,
@@ -307,6 +378,8 @@ async function insertDispatchedRide({
         passenger_user_id,
         passenger_name,
         passenger_phone,
+        country_code,
+        currency_code,
         passenger_count,
         requested_tier_key,
         requested_tier_name,
@@ -332,7 +405,7 @@ async function insertDispatchedRide({
         booking_source,
         dispatched_by_admin_id,
         status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')`,
       values
     );
   } catch (error) {
@@ -345,6 +418,8 @@ async function insertDispatchedRide({
         passenger_user_id,
         passenger_name,
         passenger_phone,
+        country_code,
+        currency_code,
         passenger_count,
         requested_tier_key,
         requested_tier_name,
@@ -368,7 +443,7 @@ async function insertDispatchedRide({
         driver_reimbursement_amount,
         payment_method,
         status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')`,
       values.slice(0, -2)
     );
   }
@@ -388,8 +463,12 @@ export async function createDispatchRide({
   adminUserId,
   bookingSource = 'admin_dispatch',
   passengerUserId: passengerUserIdOverride = null,
+  countryCode = null,
 }) {
-  const phone = normalizeZimbabwePhoneNumber(passengerPhone);
+  const normalizedCountryCode = normalizeCountryCode(
+    countryCode || (String(passengerPhone || '').replace(/\D/g, '').startsWith('27') ? 'ZA' : 'ZW')
+  );
+  const phone = normalizePhoneNumber(passengerPhone, normalizedCountryCode);
   if (!phone.ok) {
     const error = new Error(phone.error);
     error.status = 400;
@@ -412,6 +491,7 @@ export async function createDispatchRide({
     selectedTierKey,
     passengerCount,
     paymentMethod,
+    countryCode: normalizedCountryCode,
   });
 
   const publicId = createPublicRideId();
@@ -431,6 +511,7 @@ export async function createDispatchRide({
     pickupPoint: quote.pickupPoint,
     estimatedAmount: quote.estimatedAmount,
     tierKey: quote.tier.tier_key,
+    countryCode: normalizedCountryCode,
   });
   const nearbyDrivers = nearbyDriversBase.map((driver) => ({
     ...driver,
@@ -492,6 +573,8 @@ export async function createDispatchRide({
       requestedTierName: quote.tier.tier_name,
       passengerCount: quote.partySize,
       paymentMethod: quote.paymentMethod,
+      countryCode: quote.countryCode,
+      currencyCode: quote.currencyCode,
       nearbyDriverCount: nearbyDrivers.length,
     },
   };

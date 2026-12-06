@@ -4,6 +4,8 @@ const DEFAULT_CACHE_PRECISION = 4;
 const DEFAULT_OSRM_BASE_URL = 'https://router.project-osrm.org';
 const DEFAULT_OSRM_TIMEOUT_MS = 6000;
 const DEFAULT_OSRM_RETRY_COUNT = 2;
+const FALLBACK_ROAD_DISTANCE_FACTOR = 1.3;
+const FALLBACK_CITY_SPEED_KMH = 25;
 
 const routeCache = new Map();
 const inFlightRequests = new Map();
@@ -153,9 +155,9 @@ function buildFallbackRoute({ origin, destination, waypoints = [] }) {
   for (let index = 1; index < coordinates.length; index += 1) {
     distanceKm += calculateDistanceKm(coordinates[index - 1], coordinates[index]);
   }
-  const distanceMeters = Math.round(distanceKm * 1000);
+  const distanceMeters = Math.round(distanceKm * FALLBACK_ROAD_DISTANCE_FACTOR * 1000);
   const durationSeconds = distanceMeters > 0
-    ? Math.max(60, Math.round((distanceMeters / 1000) * 4 * 60))
+    ? Math.max(60, Math.round(((distanceMeters / 1000) / FALLBACK_CITY_SPEED_KMH) * 60 * 60))
     : 0;
   return {
     polyline: '',
@@ -282,6 +284,11 @@ export async function fetchCachedOsmDirections({
     const polyline = String(osrmRoute.geometry || '').trim();
     const distanceMeters = Number(osrmRoute.distance || 0);
     const durationSeconds = Number(osrmRoute.duration || 0);
+    if (!(distanceMeters > 0) || !(durationSeconds > 0)) {
+      const error = new Error('OSRM returned an empty route');
+      error.status = 502;
+      throw error;
+    }
     const route = {
       polyline,
       coordinates: decodePolyline(polyline),

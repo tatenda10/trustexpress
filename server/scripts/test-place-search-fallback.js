@@ -100,6 +100,7 @@ async function main() {
     getArg('lat', '-20.1535'),
     getArg('lng', '28.5870'),
   );
+  const countryCode = String(getArg('country', 'ZW')).trim().toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
 
   if (!searchQuery) {
     throw new Error('Usage: node scripts/test-place-search-fallback.js --query="ZRP WEST COMM HALL" [--lat=-20.1535 --lng=28.5870]');
@@ -108,6 +109,7 @@ async function main() {
   printSection('Environment', {
     query: searchQuery,
     originCoordinate,
+    countryCode,
     placesProviderChain: getPlacesProviderName(),
     hasOsmPlacesProvider: hasOsmPlacesProvider(),
     hasHerePlacesProvider: hasHerePlacesProvider(),
@@ -142,6 +144,7 @@ async function main() {
   const autocompleteResult = await fetchCachedPlaceAutocomplete({
     query: searchQuery,
     originCoordinate,
+    countryCode,
   });
 
   printSection('Unified Autocomplete Result', {
@@ -167,6 +170,7 @@ async function main() {
 
     const detailsResult = await fetchCachedPlaceDetails({
       placeId: firstSuggestion.placeId,
+      countryCode,
     });
 
     printSection('Place Details For First Suggestion', detailsResult);

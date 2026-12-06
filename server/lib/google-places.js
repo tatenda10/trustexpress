@@ -138,13 +138,15 @@ export async function fetchGooglePlaceAutocomplete({ query, originCoordinate, co
   const rawSuggestions = (Array.isArray(payload?.results) ? payload.results : [])
     .map((item, index) => mapTextSearchResult(item, index, normalizedQuery, normalizedOrigin, countryName))
     .slice(0, 6);
-  const suggestions = await filterSuggestionsInServiceArea(rawSuggestions);
+  const suggestions = await filterSuggestionsInServiceArea(rawSuggestions, normalizedCountryCode);
 
   return { suggestions, cacheHit: false };
 }
 
-export async function fetchGooglePlaceDetails({ placeId }) {
+export async function fetchGooglePlaceDetails({ placeId, countryCode = 'ZW' }) {
   const normalizedPlaceId = String(placeId || '').trim();
+  const normalizedCountryCode = String(countryCode || '').toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+  const countryName = normalizedCountryCode === 'ZA' ? 'South Africa' : 'Zimbabwe';
   if (!normalizedPlaceId) {
     const error = new Error('placeId is required');
     error.status = 400;
@@ -170,14 +172,14 @@ export async function fetchGooglePlaceDetails({ placeId }) {
     error.status = 502;
     throw error;
   }
-  if (!await isCoordinateInServiceAreaFromDb(coordinate)) {
-    const serviceAreaLabel = await getServiceAreaLabel();
+  if (!await isCoordinateInServiceAreaFromDb(coordinate, normalizedCountryCode)) {
+    const serviceAreaLabel = await getServiceAreaLabel(normalizedCountryCode);
     const error = new Error(`That place is outside the ${serviceAreaLabel} service area`);
     error.status = 422;
     throw error;
   }
 
-  const { title, subtitle } = splitAddress(item?.formatted_address, item?.name);
+  const { title, subtitle } = splitAddress(item?.formatted_address, item?.name, countryName);
   return {
     place: {
       providerPlaceId: normalizedPlaceId,
@@ -188,7 +190,7 @@ export async function fetchGooglePlaceDetails({ placeId }) {
         district: null,
         city: null,
         region: null,
-        country: 'Zimbabwe',
+        country: countryName,
       },
       rawPayload: item,
     },

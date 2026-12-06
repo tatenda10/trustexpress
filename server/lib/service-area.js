@@ -19,10 +19,16 @@ export const BULAWAYO_GEO_LOCK_ENABLED =
 
 export const SERVICE_AREA_LABEL = 'Bulawayo and Gweru';
 
+const MARKET_COUNTRY_BOUNDS = {
+  ZW: { west: 25.15, south: -22.5, east: 33.2, north: -15.5 },
+  ZA: { west: 16.0, south: -35.0, east: 33.3, north: -22.0 },
+};
+
 export const TRUST_EXPRESS_SERVICE_AREAS = [
   {
     key: 'bulawayo',
     label: 'Bulawayo',
+    countryCode: 'ZW',
     bounds: BULAWAYO_SERVICE_BOUNDS,
     centerCoordinate: {
       latitude: -20.1535,
@@ -32,6 +38,7 @@ export const TRUST_EXPRESS_SERVICE_AREAS = [
   {
     key: 'gweru',
     label: 'Gweru',
+    countryCode: 'ZW',
     bounds: GWERU_SERVICE_BOUNDS,
     centerCoordinate: {
       latitude: -19.4516,
@@ -143,21 +150,51 @@ export async function listPublicServiceAreas() {
   }));
 }
 
-export async function getServiceAreaLabel() {
+function normalizeCountryCode(countryCode) {
+  const normalized = String(countryCode || '').trim().toUpperCase();
+  return normalized === 'ZA' || normalized === 'ZW' ? normalized : null;
+}
+
+function isCoordinateInCountryBounds(coordinate, countryCode) {
+  const bounds = MARKET_COUNTRY_BOUNDS[normalizeCountryCode(countryCode)];
+  if (!bounds) return true;
+  const latitude = Number(coordinate?.latitude);
+  const longitude = Number(coordinate?.longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
+  return latitude >= bounds.south
+    && latitude <= bounds.north
+    && longitude >= bounds.west
+    && longitude <= bounds.east;
+}
+
+async function listActiveServiceAreasForCountry(countryCode = null) {
   const areas = await listActiveServiceAreas();
+  const normalizedCountryCode = normalizeCountryCode(countryCode);
+  if (!normalizedCountryCode) return areas;
+  return areas.filter((area) => String(area.countryCode || 'ZW').toUpperCase() === normalizedCountryCode);
+}
+
+export async function getServiceAreaLabel(countryCode = null) {
+  const areas = await listActiveServiceAreasForCountry(countryCode);
   const labels = areas.map((area) => area.label).filter(Boolean);
-  if (!labels.length) return SERVICE_AREA_LABEL;
+  if (!labels.length) {
+    const normalizedCountryCode = normalizeCountryCode(countryCode);
+    if (normalizedCountryCode === 'ZA') return 'South Africa';
+    if (normalizedCountryCode === 'ZW') return 'Zimbabwe';
+    return SERVICE_AREA_LABEL;
+  }
   if (labels.length === 1) return labels[0];
   if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
   return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`;
 }
 
-export async function getServiceAreaForCoordinateFromDb(coordinate) {
+export async function getServiceAreaForCoordinateFromDb(coordinate, countryCode = null) {
   const latitude = Number(coordinate?.latitude);
   const longitude = Number(coordinate?.longitude);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
 
-  const areas = await listActiveServiceAreas();
+  if (!isCoordinateInCountryBounds(coordinate, countryCode)) return null;
+  const areas = await listActiveServiceAreasForCountry(countryCode);
   return areas.find((area) => (
     latitude >= area.bounds.south &&
     latitude <= area.bounds.north &&
@@ -166,15 +203,19 @@ export async function getServiceAreaForCoordinateFromDb(coordinate) {
   )) || null;
 }
 
-export async function isCoordinateInServiceAreaFromDb(coordinate) {
-  if (!BULAWAYO_GEO_LOCK_ENABLED) return true;
-  return Boolean(await getServiceAreaForCoordinateFromDb(coordinate));
+export async function isCoordinateInServiceAreaFromDb(coordinate, countryCode = null) {
+  if (!isCoordinateInCountryBounds(coordinate, countryCode)) return false;
+  if (!normalizeCountryCode(countryCode) && !BULAWAYO_GEO_LOCK_ENABLED) return true;
+  return Boolean(await getServiceAreaForCoordinateFromDb(coordinate, countryCode));
 }
 
-export async function filterSuggestionsInServiceArea(suggestions = []) {
-  if (!BULAWAYO_GEO_LOCK_ENABLED) return Array.isArray(suggestions) ? suggestions : [];
-  const areas = await listActiveServiceAreas();
-  return (Array.isArray(suggestions) ? suggestions : []).filter((suggestion) => {
+export async function filterSuggestionsInServiceArea(suggestions = [], countryCode = null) {
+  const countrySuggestions = (Array.isArray(suggestions) ? suggestions : []).filter((suggestion) => (
+    suggestion?.coordinate && isCoordinateInCountryBounds(suggestion.coordinate, countryCode)
+  ));
+  if (!normalizeCountryCode(countryCode) && !BULAWAYO_GEO_LOCK_ENABLED) return countrySuggestions;
+  const areas = await listActiveServiceAreasForCountry(countryCode);
+  return countrySuggestions.filter((suggestion) => {
     if (!suggestion?.coordinate) return true;
     const latitude = Number(suggestion.coordinate.latitude);
     const longitude = Number(suggestion.coordinate.longitude);
@@ -188,8 +229,13 @@ export async function filterSuggestionsInServiceArea(suggestions = []) {
   });
 }
 
-export async function getCombinedServiceBoundsArray() {
-  const areas = await listActiveServiceAreas();
+export async function getCombinedServiceBoundsArray(countryCode = null) {
+  const areas = await listActiveServiceAreasForCountry(countryCode);
+  if (!areas.length) {
+    const error = new Error(`No active service areas are configured for ${normalizeCountryCode(countryCode) || 'this market'}`);
+    error.status = 503;
+    throw error;
+  }
   return [
     Math.min(...areas.map((area) => area.bounds.west)),
     Math.min(...areas.map((area) => area.bounds.south)),
