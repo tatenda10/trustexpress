@@ -54,6 +54,7 @@ export default function GeoPlotMap({
   bounds: providedBounds,
   markers = [],
   paths = [],
+  heatPoints = [],
   emptyMessage = 'No coordinates available.',
   onMapClick,
   onBoundsChange,
@@ -84,10 +85,25 @@ export default function GeoPlotMap({
     [paths],
   )
 
+  const normalizedHeatPoints = useMemo(
+    () => (heatPoints || []).map((point) => {
+      const normalized = normalizePoint(point)
+      if (!normalized) return null
+      return {
+        ...point,
+        lat: normalized.lat,
+        lng: normalized.lng,
+        weight: Math.max(0, Math.min(Number(point?.weight ?? point?.intensity ?? 0), 1)),
+        count: Math.max(Number(point?.count ?? point?.requests ?? 1), 1),
+      }
+    }).filter(Boolean),
+    [heatPoints],
+  )
+
   const hasGeometry = useMemo(() => {
-    if (normalizedMarkers.length) return true
+    if (normalizedMarkers.length || normalizedHeatPoints.length) return true
     return normalizedPaths.some((path) => (path.points || []).length > 1)
-  }, [normalizedMarkers, normalizedPaths])
+  }, [normalizedHeatPoints, normalizedMarkers, normalizedPaths])
 
   const coordinateList = useMemo(
     () => normalizedMarkers.map((marker) => ({
@@ -181,6 +197,53 @@ export default function GeoPlotMap({
       })
     }
 
+    const heatSourceId = 'geo-plot-heat'
+    const heatLayerId = 'geo-plot-heat-layer'
+    const heatData = {
+      type: 'FeatureCollection',
+      features: normalizedHeatPoints.map((point) => ({
+        type: 'Feature',
+        properties: {
+          weight: point.weight,
+          count: point.count,
+          label: point.label || '',
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [point.lng, point.lat],
+        },
+      })),
+    }
+    const heatSource = map.getSource(heatSourceId)
+    if (heatSource) {
+      heatSource.setData(heatData)
+    } else {
+      map.addSource(heatSourceId, { type: 'geojson', data: heatData })
+      map.addLayer({
+        id: heatLayerId,
+        type: 'heatmap',
+        source: heatSourceId,
+        maxzoom: 18,
+        paint: {
+          'heatmap-weight': ['interpolate', ['linear'], ['get', 'weight'], 0, 0.1, 1, 1],
+          'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 3, 0.8, 14, 2.4],
+          'heatmap-color': [
+            'interpolate',
+            ['linear'],
+            ['heatmap-density'],
+            0, 'rgba(37, 99, 235, 0)',
+            0.18, 'rgba(59, 130, 246, 0.65)',
+            0.38, 'rgba(16, 185, 129, 0.72)',
+            0.58, 'rgba(250, 204, 21, 0.82)',
+            0.78, 'rgba(249, 115, 22, 0.9)',
+            1, 'rgba(220, 38, 38, 0.96)',
+          ],
+          'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 3, 14, 10, 30, 16, 48],
+          'heatmap-opacity': ['interpolate', ['linear'], ['zoom'], 3, 0.75, 17, 0.9],
+        },
+      })
+    }
+
     normalizedMarkers.forEach((marker) => {
       const element = document.createElement('button')
       element.type = 'button'
@@ -210,6 +273,7 @@ export default function GeoPlotMap({
 
     const allPoints = [
       ...normalizedMarkers.map((marker) => ({ lat: marker.lat, lng: marker.lng })),
+      ...normalizedHeatPoints.map((point) => ({ lat: point.lat, lng: point.lng })),
       ...normalizedPaths.flatMap((path) => path.points || []),
     ]
     const autoBounds = createBoundsFromCoordinates(allPoints)
@@ -243,7 +307,7 @@ export default function GeoPlotMap({
     } else {
       map.flyTo({ center: [DEFAULT_CENTER.lng, DEFAULT_CENTER.lat], zoom: 12, duration: 450 })
     }
-  }, [fitToGeometry, mapReady, normalizedMarkers, normalizedPaths, providedBounds])
+  }, [fitToGeometry, mapReady, normalizedHeatPoints, normalizedMarkers, normalizedPaths, providedBounds])
 
   useEffect(() => {
     if (!mapReady || !mapRef.current || fitToGeometry) return

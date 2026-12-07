@@ -17,6 +17,7 @@ const navSections = [
       { id: 'dispatch-ride', label: 'Book for passenger', icon: BriefcaseIcon, to: '/dashboard/ride-operations/new', permission: 'ride_ops.read' },
       { id: 'push-notifications', label: 'Push Notifications', icon: BriefcaseIcon, to: '/dashboard/push-notifications', permission: 'notifications.manage' },
       { id: 'live-map', label: 'Live Map', icon: CatalogIcon, to: '/dashboard/live-map', permission: 'live_map.read' },
+      { id: 'demand-heatmap', label: 'Demand Heat Map', icon: CatalogIcon, to: '/dashboard/demand-heatmap', permission: 'live_map.read' },
     ],
   },
   {

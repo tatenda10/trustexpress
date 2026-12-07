@@ -40,6 +40,23 @@ import {
 const router = Router();
 const LIVE_MAP_PLACE_RADIUS_KM = 8;
 const ADMIN_CANCELLABLE_STATUSES = ['requested', 'driver_found', 'driver_assigned', 'driver_arrived', 'in_progress'];
+const DEMAND_HEATMAP_WINDOWS = new Map([
+  ['1h', 1],
+  ['6h', 6],
+  ['24h', 24],
+  ['7d', 24 * 7],
+  ['30d', 24 * 30],
+]);
+
+function normalizeDemandHeatmapWindow(value) {
+  const normalized = String(value || '24h').trim().toLowerCase();
+  return DEMAND_HEATMAP_WINDOWS.has(normalized) ? normalized : '24h';
+}
+
+function normalizeDemandHeatmapMarket(value) {
+  const normalized = String(value || 'all').trim().toUpperCase();
+  return normalized === 'ZA' || normalized === 'ZW' ? normalized : 'all';
+}
 
 async function notifyUserPush(userId, { title, body, data = {} }) {
   // Admin book-for-passenger rides use synthetic dispatch:* passenger IDs — not Clerk users.
@@ -441,6 +458,101 @@ router.get('/', requireAdminAuth, requirePermission('ride_ops.read'), async (req
     });
   } catch (err) {
     console.error('GET /api/admin/rides', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/demand-heatmap', requireAdminAuth, requirePermission('live_map.read'), async (req, res) => {
+  try {
+    const windowKey = normalizeDemandHeatmapWindow(req.query.window);
+    const windowHours = DEMAND_HEATMAP_WINDOWS.get(windowKey);
+    const market = normalizeDemandHeatmapMarket(req.query.market);
+    const cutoff = new Date(Date.now() - windowHours * 60 * 60 * 1000);
+    const clauses = [
+      'requested_at >= ?',
+      'pickup_lat IS NOT NULL',
+      'pickup_lng IS NOT NULL',
+    ];
+    const params = [cutoff];
+
+    if (market !== 'all') {
+      clauses.push("COALESCE(country_code, 'ZW') = ?");
+      params.push(market);
+    }
+
+    const rows = await query(
+      `SELECT
+         COALESCE(country_code, 'ZW') AS country_code,
+         ROUND(pickup_lat, 3) AS latitude,
+         ROUND(pickup_lng, 3) AS longitude,
+         COUNT(*) AS request_count,
+         SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+         SUM(CASE WHEN status IN ('cancelled', 'expired', 'no_driver_found') THEN 1 ELSE 0 END) AS unfulfilled_count,
+         SUM(CASE WHEN status IN ('requested', 'driver_found') THEN 1 ELSE 0 END) AS waiting_count,
+         MAX(pickup_label) AS sample_label,
+         MAX(requested_at) AS last_request_at
+       FROM ride_requests
+       WHERE ${clauses.join(' AND ')}
+       GROUP BY COALESCE(country_code, 'ZW'), ROUND(pickup_lat, 3), ROUND(pickup_lng, 3)
+       ORDER BY request_count DESC, last_request_at DESC
+       LIMIT 750`,
+      params
+    );
+
+    const maxRequests = Math.max(...rows.map((row) => Number(row.request_count || 0)), 1);
+    const points = rows.map((row, index) => {
+      const requests = Number(row.request_count || 0);
+      const completed = Number(row.completed_count || 0);
+      const unfulfilled = Number(row.unfulfilled_count || 0);
+      const waiting = Number(row.waiting_count || 0);
+      const intensity = requests / maxRequests;
+      return {
+        id: `demand-${row.country_code}-${index}`,
+        countryCode: row.country_code || 'ZW',
+        lat: Number(row.latitude),
+        lng: Number(row.longitude),
+        requests,
+        completed,
+        unfulfilled,
+        waiting,
+        intensity: Number(intensity.toFixed(4)),
+        level: intensity >= 0.67 ? 'very_high' : intensity >= 0.34 ? 'high' : intensity >= 0.15 ? 'moderate' : 'low',
+        label: row.sample_label || 'Pickup area',
+        lastRequestAt: row.last_request_at || null,
+      };
+    });
+
+    const totalRequests = points.reduce((sum, point) => sum + point.requests, 0);
+    const totalCompleted = points.reduce((sum, point) => sum + point.completed, 0);
+    const totalUnfulfilled = points.reduce((sum, point) => sum + point.unfulfilled, 0);
+    const allPoints = points.filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
+    const bounds = allPoints.length
+      ? {
+          minLat: Math.min(...allPoints.map((point) => point.lat)),
+          maxLat: Math.max(...allPoints.map((point) => point.lat)),
+          minLng: Math.min(...allPoints.map((point) => point.lng)),
+          maxLng: Math.max(...allPoints.map((point) => point.lng)),
+        }
+      : null;
+
+    return res.json({
+      window: windowKey,
+      windowHours,
+      market,
+      generatedAt: new Date().toISOString(),
+      bounds,
+      summary: {
+        totalRequests,
+        totalCompleted,
+        totalUnfulfilled,
+        hotspotCount: points.filter((point) => point.level === 'very_high' || point.level === 'high').length,
+        mappedAreas: points.length,
+      },
+      points,
+      topAreas: points.slice(0, 12),
+    });
+  } catch (err) {
+    console.error('GET /api/admin/rides/demand-heatmap', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });

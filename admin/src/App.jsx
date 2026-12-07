@@ -13,6 +13,7 @@ import LostItemsPage from './pages/LostItemsPage'
 import RideSafetyPinSettingsPage from './pages/RideSafetyPinSettingsPage'
 import PushNotificationsPage from './pages/PushNotificationsPage'
 import LiveMapPage from './pages/LiveMapRealtimePage'
+import DemandHeatMapPage from './pages/DemandHeatMapPage'
 import DriversPage from './pages/DriversPage'
 import DriverDetailsPage from './pages/DriverDetailsPage'
 import PassengersPage from './pages/PassengersPage'
@@ -151,6 +152,10 @@ function AppRoutes() {
         <Route
           path="live-map"
           element={<PermissionRoute permission="live_map.read"><LiveMapPage /></PermissionRoute>}
+        />
+        <Route
+          path="demand-heatmap"
+          element={<PermissionRoute permission="live_map.read"><DemandHeatMapPage /></PermissionRoute>}
         />
         <Route
           path="drivers"
