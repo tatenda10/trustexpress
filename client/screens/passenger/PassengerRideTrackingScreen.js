@@ -37,6 +37,7 @@ import {
   getPassengerTrackingFitCoordinates,
 } from '../../lib/passengerRideMap';
 import { isTransientNetworkError, withNetworkRetry } from '../../lib/networkRetry';
+import { resolveLiveRouteEstimate } from '../../lib/liveRouteEstimate';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -45,7 +46,7 @@ const PICKUP_WAIT_SECONDS = 5 * 60;
 const ROUTE_OFF_ROUTE_REFETCH_METERS = 60;
 const ROUTE_PERIODIC_REFETCH_MS = 45000;
 const ROUTE_PERIODIC_REFETCH_MIN_MOVE_METERS = 150;
-const LIVE_DIRECTIONS_CACHE_TTL_SECONDS = 20;
+const LIVE_DIRECTIONS_CACHE_TTL_SECONDS = 0;
 const MAP_USER_INTERACTION_GRACE_MS = 10000;
 const RIDE_STATUS_LOAD_TIMEOUT_MS = 8000;
 
@@ -345,7 +346,7 @@ async function fetchTrackingDirections(token, origin, destination, waypoints = [
     destination: safeDestination,
     waypoints: safeWaypoints,
     includeTraffic: true,
-    cachePrecision: 3,
+    cachePrecision: 5,
     cacheTtlSeconds: LIVE_DIRECTIONS_CACHE_TTL_SECONDS,
   });
   const route = data?.route || {};
@@ -1103,30 +1104,28 @@ export default function PassengerRideTrackingScreen({ navigation, route }) {
     [routeCoordinates],
   );
   const fetchedRouteLengthMeters = fetchedRouteLengthRef.current;
-  const remainingRouteRatio = fetchedRouteLengthMeters > 0 && remainingRouteMeters > 0
-    ? Math.min(1, remainingRouteMeters / fetchedRouteLengthMeters)
-    : 1;
-  const liveDriverDistanceKm = useMemo(
-    () => {
-      if (routeDistanceMeters > 0) return (routeDistanceMeters * remainingRouteRatio) / 1000;
-      if (Number(rideStatus?.driverDistanceKm || 0) > 0 && stage !== 'on_trip') {
-        return Number(rideStatus.driverDistanceKm);
-      }
-      return calculateDistanceKm(driverCoordinate, activeTarget);
-    },
-    [activeTarget, driverCoordinate, remainingRouteRatio, rideStatus?.driverDistanceKm, routeDistanceMeters, stage]
+  const directDriverDistanceKm = useMemo(
+    () => calculateDistanceKm(driverCoordinate, activeTarget),
+    [activeTarget, driverCoordinate],
   );
-
-  const liveEtaMinutes = useMemo(
-    () => {
-      if (routeDurationSeconds > 0) return Math.max(1, Math.round((routeDurationSeconds * remainingRouteRatio) / 60));
-      if (Number(rideStatus?.driverEtaMinutes || 0) > 0) {
-        return Number(rideStatus.driverEtaMinutes);
-      }
-      return Math.max(1, Math.round(liveDriverDistanceKm * 4));
-    },
-    [liveDriverDistanceKm, remainingRouteRatio, rideStatus?.driverEtaMinutes, routeDurationSeconds]
+  const liveRouteEstimate = useMemo(
+    () => resolveLiveRouteEstimate({
+      directDistanceKm: directDriverDistanceKm,
+      routeDistanceMeters,
+      routeDurationSeconds,
+      remainingRouteMeters,
+      fetchedRouteLengthMeters,
+    }),
+    [
+      directDriverDistanceKm,
+      fetchedRouteLengthMeters,
+      remainingRouteMeters,
+      routeDistanceMeters,
+      routeDurationSeconds,
+    ],
   );
+  const liveDriverDistanceKm = liveRouteEstimate.distanceKm;
+  const liveEtaMinutes = liveRouteEstimate.etaMinutes;
   const tripDistanceKm = useMemo(() => {
     if (tripDistanceMeters > 0) return tripDistanceMeters / 1000;
     const estimated = Number(rideStatus?.estimatedDistanceKm || 0);

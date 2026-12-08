@@ -18,6 +18,14 @@ const activeContextCache = new Map();
 const routeContextCache = new Map();
 const routeRefreshInFlight = new Map();
 
+function routeContextKey(context) {
+  const target = normalizeCoordinate(context?.target);
+  const targetKey = target
+    ? `${target.latitude.toFixed(5)},${target.longitude.toFixed(5)}`
+    : 'no-target';
+  return `${context?.type || 'none'}:${context?.id || 'none'}:${String(context?.status || '').toLowerCase()}:${targetKey}`;
+}
+
 function nullableNumber(value) {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
@@ -196,7 +204,7 @@ async function loadActiveContext(driverUserId) {
 
 function scheduleRouteRefresh(driverUserId, context, origin) {
   if (!context?.target || !context?.type) return;
-  const cacheKey = `${context.type}:${context.id}`;
+  const cacheKey = routeContextKey(context);
   const current = routeContextCache.get(driverUserId);
   const targetChanged = current?.cacheKey !== cacheKey;
   if (!targetChanged && current && Date.now() - current.refreshedAt < ROUTE_REFRESH_MS) return;
@@ -296,7 +304,7 @@ function validateFix(payload, previous, now) {
 
 function routeMetrics(driverUserId, context) {
   const cached = routeContextCache.get(driverUserId);
-  if (!cached || cached.cacheKey !== `${context.type}:${context.id}`) return {};
+  if (!cached || cached.cacheKey !== routeContextKey(context)) return {};
   return {
     driverDistanceKm: cached.distanceMeters > 0 ? Number((cached.distanceMeters / 1000).toFixed(2)) : null,
     driverEtaMinutes: cached.durationSeconds > 0 ? Math.max(1, Math.round(cached.durationSeconds / 60)) : null,

@@ -41,6 +41,13 @@ export async function chargeMissingRideCommissions({ limit = BATCH_LIMIT } = {})
          WHERE cr.ride_request_id = r.id
            AND cr.status = 'captured'
        )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM driver_commission_waivers cw
+         WHERE cw.driver_user_id = r.driver_user_id
+           AND cw.source_type = 'trip_commission'
+           AND cw.source_id = CAST(r.id AS CHAR)
+       )
      ORDER BY r.completed_at ASC
      LIMIT ${Math.max(1, Math.min(Number(limit) || BATCH_LIMIT, 200))}`
   );

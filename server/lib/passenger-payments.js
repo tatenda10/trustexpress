@@ -4,6 +4,11 @@ import { getPaymentProvider } from './payment-providers/index.js';
 import { normalizeSmilePayCheckoutMode } from './payment-providers/smilepay.js';
 import { getDriverWalletSettings } from './driver-wallet-settings.js';
 import {
+  getCommissionWaiver,
+  recordCommissionWaiver,
+  resolveDriverCommissionPolicy,
+} from './market-commission.js';
+import {
   createSmileCashSubscriber,
   executeSmileCashExternalCashout,
   normalizeDateOfBirth,
@@ -425,7 +430,20 @@ async function creditDriverWalletForPassengerPayment(connection, payment, extras
   const settings = await getDriverWalletSettings();
   const fareAmount = normalizeMoney(extras.fareAmount ?? payment.amount);
   const tipAmount = normalizeMoney(extras.tipAmount);
-  const commissionRatePercent = Number(settings.commissionRatePercent || 9.5);
+  const policy = await resolveDriverCommissionPolicy({
+    driverUserId: payment.driver_user_id,
+    baseCommissionRatePercent: settings.commissionRatePercent,
+    connection,
+  });
+  const existingWaiver = await getCommissionWaiver({
+    driverUserId: payment.driver_user_id,
+    sourceType: 'trip_commission',
+    sourceId: payment.ride_request_id,
+    connection,
+  });
+  const commissionRatePercent = existingWaiver
+    ? 0
+    : Number(policy.commissionRatePercent ?? 9.5);
   const commissionAmount = normalizeMoney(fareAmount * (commissionRatePercent / 100));
   const amount = normalizeMoney(Math.max(0, fareAmount - commissionAmount + tipAmount));
   const currency = String(payment.currency || 'USD').toUpperCase();
@@ -442,6 +460,18 @@ async function creditDriverWalletForPassengerPayment(connection, payment, extras
     [payment.driver_user_id, sourceId]
   );
   if (existingRows[0]) return existingRows[0].id;
+
+  if (!existingWaiver && policy.promotion && commissionRatePercent <= 0) {
+    await recordCommissionWaiver({
+      driverUserId: payment.driver_user_id,
+      sourceType: 'trip_commission',
+      sourceId: payment.ride_request_id,
+      policy,
+      fareAmount,
+      currency,
+      connection,
+    });
+  }
 
   await connection.execute(
     `INSERT INTO driver_wallets (driver_user_id, available_balance)
@@ -502,7 +532,9 @@ async function creditDriverWalletForPassengerPayment(connection, payment, extras
       balanceAfter,
       payment.reference,
       payment.provider_transaction_id || null,
-      `Passenger online payment. Service fee ${commissionRatePercent.toFixed(1)}% withheld. Net credited to Trust Express wallet.`,
+      commissionRatePercent > 0
+        ? `Passenger online payment. Service fee ${commissionRatePercent.toFixed(1)}% withheld. Net credited to Trust Express wallet.`
+        : 'Passenger online payment. Commission-free promotion applied; full fare credited to Trust Express wallet.',
     ]
   );
 

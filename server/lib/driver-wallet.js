@@ -8,6 +8,11 @@ import {
 import { getPaymentProvider, normalizePaymentProvider } from './payment-providers/index.js';
 import { createSmileCashPayoutPublicId, executeSmileCashExternalCashout, isCompanySmileCashNumber, normalizeZimMobile } from './smile-cash.js';
 import { captureDriverCommissionReserveForCompletedRide } from './driver-cancellation-reserve.js';
+import {
+  getCommissionWaiver,
+  recordCommissionWaiver,
+  resolveDriverCommissionPolicy,
+} from './market-commission.js';
 
 /** @deprecated Use getDriverWalletSettings().commissionRatePercent */
 export const DRIVER_WALLET_COMMISSION_RATE = 0.095;
@@ -33,22 +38,25 @@ function buildWalletError(message, status = 400) {
   return error;
 }
 
-async function getDriverMarketWalletSettings(driverUserId, baseSettings = null) {
+async function getDriverMarketWalletSettings(driverUserId, baseSettings = null, { at = new Date(), connection = null } = {}) {
   const settings = baseSettings || await getDriverWalletSettings();
-  const [marketRow] = await query(
-    `SELECT COALESCE(di.registration_country_code, u.registration_country_code) AS country_code
-     FROM users u
-     LEFT JOIN driver_identity di ON di.driver_user_id = u.clerk_user_id
-     WHERE u.clerk_user_id = ?
-     LIMIT 1`,
-    [driverUserId]
-  ).catch(() => []);
-  const countryCode = String(marketRow?.country_code || 'ZW').trim().toUpperCase() === 'ZA' ? 'ZA' : 'ZW';
+  const policy = await resolveDriverCommissionPolicy({
+    driverUserId,
+    baseCommissionRatePercent: settings.commissionRatePercent,
+    at,
+    connection,
+  });
+  const countryCode = policy.countryCode;
+  const promotionActive = Boolean(policy.promotion);
   if (countryCode === 'ZA') {
     return {
       ...settings,
       countryCode,
       currency: 'ZAR',
+      minimumBalanceUsd: promotionActive ? 0 : settings.minimumBalanceUsd,
+      baseCommissionRatePercent: policy.baseCommissionRatePercent,
+      commissionRatePercent: policy.commissionRatePercent,
+      commissionPromotion: policy.promotion,
       paymentProvider: 'smilepay',
       supportsSmileCash: false,
       supportsEcoCash: false,
@@ -57,6 +65,9 @@ async function getDriverMarketWalletSettings(driverUserId, baseSettings = null) 
   return {
     ...settings,
     countryCode,
+    baseCommissionRatePercent: policy.baseCommissionRatePercent,
+    commissionRatePercent: policy.commissionRatePercent,
+    commissionPromotion: policy.promotion,
     supportsSmileCash: true,
     supportsEcoCash: true,
   };
@@ -125,7 +136,9 @@ function mapWalletStatus(walletRow, settings) {
     minimumRequiredBalance,
     topupMinAmount: normalizeMoney(settings?.topupMinAmount || 1),
     topupMaxAmount: normalizeMoney(settings?.topupMaxAmount || 500),
-    commissionRatePercent: Number(settings?.commissionRatePercent || 9.5),
+    commissionRatePercent: Number(settings?.commissionRatePercent ?? 9.5),
+    baseCommissionRatePercent: Number(settings?.baseCommissionRatePercent ?? settings?.commissionRatePercent ?? 9.5),
+    commissionPromotion: settings?.commissionPromotion || null,
     walletEnabled,
     paymentsEnabled,
     paymentProvider: normalizePaymentProvider(settings?.paymentProvider, 'paystack'),
@@ -350,7 +363,9 @@ export async function getDriverWalletDashboard(driverUserId, { limit = 50 } = {}
       smileCashStatus: identity?.smile_cash_status || null,
     },
     settings: {
-      commissionRatePercent: Number(settings.commissionRatePercent || 9.5),
+      commissionRatePercent: Number(settings.commissionRatePercent ?? 9.5),
+      baseCommissionRatePercent: Number(settings.baseCommissionRatePercent ?? settings.commissionRatePercent ?? 9.5),
+      commissionPromotion: settings.commissionPromotion || null,
       topupMinAmount: normalizeMoney(settings.topupMinAmount || 1),
       topupMaxAmount: normalizeMoney(settings.topupMaxAmount || 500),
       walletEnabled: settings.walletEnabled !== false,
@@ -1156,11 +1171,50 @@ export async function deductCommissionForCompletedRide({
   passengerUserId = null,
   passengerName = null,
 }) {
-  const settings = await getDriverMarketWalletSettings(driverUserId);
+  const [ridePayment] = await query(
+    `SELECT payment_status, payment_method, completed_at, requested_at
+     FROM ride_requests
+     WHERE id = ?
+     LIMIT 1`,
+    [rideRequestId]
+  );
+  const commissionAt = ridePayment?.completed_at || ridePayment?.requested_at || new Date();
+  const settings = await getDriverMarketWalletSettings(driverUserId, null, { at: commissionAt });
   const currency = settings.currency || DRIVER_WALLET_CURRENCY;
-  const commissionRatePercent = Number(settings.commissionRatePercent || 9.5);
+  const commissionRatePercent = Number(settings.commissionRatePercent ?? 9.5);
   const commissionRate = commissionRatePercent / 100;
   const fareAmount = normalizeMoney(tripFareAmount);
+
+  const existingWaiver = await getCommissionWaiver({
+    driverUserId,
+    sourceType: 'trip_commission',
+    sourceId: rideRequestId,
+  });
+  if (existingWaiver || commissionRatePercent <= 0) {
+    if (!existingWaiver) {
+      await recordCommissionWaiver({
+        driverUserId,
+        sourceType: 'trip_commission',
+        sourceId: rideRequestId,
+        policy: {
+          countryCode: settings.countryCode,
+          baseCommissionRatePercent: settings.baseCommissionRatePercent,
+          commissionRatePercent,
+          promotion: settings.commissionPromotion,
+        },
+        fareAmount,
+        currency,
+      });
+    }
+    return {
+      charged: false,
+      skipped: true,
+      reason: 'market_commission_promotion',
+      commissionAmount: 0,
+      commissionRatePercent: 0,
+      commissionPromotion: settings.commissionPromotion || null,
+    };
+  }
 
   const capturedReserve = await captureDriverCommissionReserveForCompletedRide(rideRequestId);
   if (capturedReserve?.status === 'captured') {
@@ -1173,13 +1227,6 @@ export async function deductCommissionForCompletedRide({
     };
   }
 
-  const [ridePayment] = await query(
-    `SELECT payment_status, payment_method
-     FROM ride_requests
-     WHERE id = ?
-     LIMIT 1`,
-    [rideRequestId]
-  );
   const paymentStatus = String(ridePayment?.payment_status || '').toLowerCase();
   const paymentMethod = String(ridePayment?.payment_method || '').toLowerCase();
   if (paymentStatus === 'paid' && paymentMethod && paymentMethod !== 'cash') {
@@ -1365,6 +1412,41 @@ export async function deductCommissionForCompletedHire({
   const currency = walletSettings.currency || DRIVER_WALLET_CURRENCY;
   const commissionRatePercent = preview.commissionRatePercent;
   const fareAmount = preview.commissionBase;
+  const policy = await resolveDriverCommissionPolicy({
+    driverUserId,
+    baseCommissionRatePercent: commissionRatePercent,
+  });
+  const existingWaiver = await getCommissionWaiver({
+    driverUserId,
+    sourceType: HIRE_COMMISSION_SOURCE_TYPE,
+    sourceId: hireBookingId,
+  });
+  if (existingWaiver || policy.commissionRatePercent <= 0) {
+    if (!existingWaiver) {
+      await recordCommissionWaiver({
+        driverUserId,
+        sourceType: HIRE_COMMISSION_SOURCE_TYPE,
+        sourceId: hireBookingId,
+        policy,
+        fareAmount,
+        currency: policy.countryCode === 'ZA' ? 'ZAR' : currency,
+      });
+    }
+    return {
+      charged: false,
+      skipped: true,
+      reason: 'market_commission_promotion',
+      commissionAmount: 0,
+      commissionRatePercent: 0,
+      preview: {
+        ...preview,
+        commissionRatePercent: 0,
+        commissionAmount: 0,
+        operatorReceives: normalizeMoney(transportAmount),
+      },
+      commissionPromotion: policy.promotion || null,
+    };
+  }
 
   if (walletSettings.paymentsEnabled !== true) {
     return {

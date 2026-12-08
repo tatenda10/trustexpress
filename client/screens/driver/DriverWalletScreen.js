@@ -81,6 +81,7 @@ const DriverWalletScreen = ({ navigation }) => {
     topupMinAmount: 1,
     topupMaxAmount: 500,
     commissionRatePercent: 9.5,
+    commissionPromotion: null,
     paymentsEnabled: false,
     paymentProvider: 'paystack',
     countryCode: isSouthAfrica ? 'ZA' : 'ZW',
@@ -131,10 +132,11 @@ const DriverWalletScreen = ({ navigation }) => {
         cashBalance: Number(data?.wallet?.cashBalance || 0),
         promotionalBalance: Number(data?.wallet?.promotionalBalance || 0),
         currency: data?.wallet?.currency || (isSouthAfrica ? 'ZAR' : 'USD'),
-        minimumRequiredBalance: Number(data?.wallet?.minimumRequiredBalance || 1),
+        minimumRequiredBalance: Number(data?.wallet?.minimumRequiredBalance ?? 1),
         topupMinAmount: Number(data?.wallet?.topupMinAmount || data?.settings?.topupMinAmount || 1),
         topupMaxAmount: Number(data?.wallet?.topupMaxAmount || data?.settings?.topupMaxAmount || 500),
-        commissionRatePercent: Number(data?.wallet?.commissionRatePercent || data?.settings?.commissionRatePercent || 9.5),
+        commissionRatePercent: Number(data?.wallet?.commissionRatePercent ?? data?.settings?.commissionRatePercent ?? 9.5),
+        commissionPromotion: data?.wallet?.commissionPromotion || data?.settings?.commissionPromotion || null,
         paymentsEnabled: data?.wallet?.paymentsEnabled === true || data?.settings?.paymentsEnabled === true,
         paymentProvider: String(data?.wallet?.paymentProvider || data?.settings?.paymentProvider || 'paystack').toLowerCase(),
         countryCode: String(data?.wallet?.countryCode || data?.settings?.countryCode || 'ZW').toUpperCase(),
@@ -158,6 +160,7 @@ const DriverWalletScreen = ({ navigation }) => {
         topupMinAmount: 1,
         topupMaxAmount: 500,
         commissionRatePercent: 9.5,
+        commissionPromotion: null,
         paymentsEnabled: false,
         paymentProvider: 'paystack',
         countryCode: isSouthAfrica ? 'ZA' : 'ZW',
@@ -330,6 +333,18 @@ const DriverWalletScreen = ({ navigation }) => {
                 <Text className="mt-0.5 text-[13px] text-amber-800">
                   {wallet.lowBalanceMessage
                     || `Keep at least ${formatCurrency(wallet.minimumRequiredBalance, wallet.currency)} in your wallet to go online.`}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+          {wallet.commissionPromotion && wallet.commissionRatePercent === 0 ? (
+            <View className="mb-4 flex-row rounded-[20px] bg-emerald-50 px-4 py-3.5">
+              <Ionicons name="gift-outline" size={20} color="#047857" />
+              <View className="ml-3 flex-1">
+                <Text className="text-[14px] font-semibold text-emerald-900">Commission-free launch offer</Text>
+                <Text className="mt-0.5 text-[13px] text-emerald-800">
+                  You keep 100% of your ride fares until {new Date(wallet.commissionPromotion.endsAt).toLocaleDateString()}.
                 </Text>
               </View>
             </View>

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { createDispatchRide, listDispatchRideOptions, quoteDispatchRide } from '../admin-ride-dispatch.js';
 import { query } from '../../db/connection.js';
+import { fetchCachedPlaceAutocomplete, fetchCachedPlaceDetails } from '../maps-places.js';
 import { assignAcceptedDriverToRide } from '../assign-ride-driver.js';
 import { buildPassengerSafetyPinPayload } from '../ride-safety-pin.js';
 import { normalizePhoneNumber } from '../phone-number.js';
@@ -17,6 +18,7 @@ import { sendButtons, sendList, sendLocationRequest, sendText } from './cloud-ap
 
 const DEFAULT_TIER_KEY = process.env.WHATSAPP_DEFAULT_TIER_KEY || 'trust-express';
 const TIER_ACTION_PREFIX = 'tier:';
+const PLACE_ACTION_PREFIX = 'wa_place:';
 const SUPPORT_RIDE_PREFIX = 'support_ride:';
 const LOST_ITEM_MAX_LENGTH = 2000;
 
@@ -53,6 +55,31 @@ function locationToPoint(location) {
 
 function locationToLabel(location, fallback) {
   return String(location?.name || location?.address || fallback || '').trim() || fallback;
+}
+
+function placeToLabel(place, fallback) {
+  const title = String(place?.title || '').trim();
+  const subtitle = String(place?.subtitle || '').trim();
+  if (title && subtitle && !subtitle.toLowerCase().startsWith(title.toLowerCase())) {
+    return `${title}, ${subtitle}`;
+  }
+  return title || subtitle || fallback;
+}
+
+function locationKindForState(state) {
+  if (state === 'awaiting_pickup') return 'pickup';
+  if (state === 'awaiting_dropoff') return 'dropoff';
+  return null;
+}
+
+function parsePlaceSelectionAction(action) {
+  const match = String(action || '').match(/^wa_place:(pickup|dropoff):([a-f0-9]{6}):(\d)$/i);
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase(),
+    token: match[2].toLowerCase(),
+    index: Number(match[3]),
+  };
 }
 
 function getPassengerNameFromUser(user) {
@@ -592,7 +619,10 @@ async function handleSupportFlow(phone, action, message, session) {
 }
 
 async function askPickup(phone) {
-  await sendLocationRequest(phone, 'Please share your pickup location pin.');
+  await sendLocationRequest(
+    phone,
+    'Share your pickup location pin, or type the pickup address or place name.'
+  );
 }
 
 async function askRideType(phone, countryCode = null) {
@@ -617,7 +647,151 @@ async function askRideType(phone, countryCode = null) {
 }
 
 async function askDropoff(phone) {
-  await sendLocationRequest(phone, 'Now share your drop-off location pin.');
+  await sendLocationRequest(
+    phone,
+    'Share your drop-off location pin, or type the destination address or place name.'
+  );
+}
+
+async function searchWhatsAppPlaces({ phone, session, kind, searchQuery }) {
+  const queryText = String(searchQuery || '').replace(/\s+/g, ' ').trim();
+  if (queryText.length < 3) {
+    await sendText(phone, 'Type at least 3 letters of the address or place name.');
+    return false;
+  }
+
+  const countryCode = normalizeCountryCode(session.payload?.countryCode, phone);
+  const originCoordinate = kind === 'dropoff'
+    ? session.payload?.pickupCoordinate || null
+    : null;
+  let result;
+  try {
+    result = await fetchCachedPlaceAutocomplete({
+      query: queryText,
+      originCoordinate,
+      countryCode,
+    });
+  } catch (error) {
+    console.warn('[whatsapp.ride-booking] typed location search failed', {
+      phone,
+      kind,
+      countryCode,
+      message: error?.message || String(error),
+    });
+    await sendText(phone, 'Location search is temporarily unavailable. Please try typing again or share a location pin.');
+    return false;
+  }
+  const suggestions = (Array.isArray(result?.suggestions) ? result.suggestions : [])
+    .filter((suggestion) => locationToPoint(suggestion?.coordinate))
+    .slice(0, 6);
+
+  if (!suggestions.length) {
+    await sendText(
+      phone,
+      `No matching ${kind === 'pickup' ? 'pickup locations' : 'destinations'} were found. Type a more specific address or share a location pin.`
+    );
+    return false;
+  }
+
+  const token = crypto.randomBytes(3).toString('hex');
+  const items = suggestions.map((suggestion) => ({
+    placeId: String(suggestion.placeId || suggestion.id || ''),
+    title: String(suggestion.title || 'Selected place').trim(),
+    subtitle: String(suggestion.subtitle || '').trim(),
+    coordinate: locationToPoint(suggestion.coordinate),
+  }));
+  session.payload = {
+    ...(session.payload || {}),
+    locationSuggestions: {
+      kind,
+      token,
+      query: queryText,
+      items,
+    },
+  };
+  await saveSession(session);
+
+  await sendList(
+    phone,
+    `Choose the correct ${kind === 'pickup' ? 'pickup' : 'destination'} for “${queryText}”. If it is not listed, type more details.`,
+    'Choose location',
+    items.map((item, index) => ({
+      id: `${PLACE_ACTION_PREFIX}${kind}:${token}:${index}`,
+      title: item.title,
+      description: item.subtitle,
+    }))
+  );
+  return true;
+}
+
+async function selectWhatsAppPlace({ phone, session, selection }) {
+  const expectedKind = locationKindForState(session.state);
+  const stored = session.payload?.locationSuggestions;
+  if (
+    !expectedKind
+    || selection.kind !== expectedKind
+    || stored?.kind !== selection.kind
+    || stored?.token !== selection.token
+  ) {
+    await sendText(phone, 'That location list has expired. Type the address again to get fresh suggestions.');
+    return false;
+  }
+
+  const item = stored.items?.[selection.index];
+  if (!item) {
+    await sendText(phone, 'That location could not be selected. Type the address again.');
+    return false;
+  }
+
+  const countryCode = normalizeCountryCode(session.payload?.countryCode, phone);
+  let place = item;
+  if (item.placeId) {
+    try {
+      const details = await fetchCachedPlaceDetails({
+        placeId: item.placeId,
+        countryCode,
+      });
+      if (details?.place) place = details.place;
+    } catch (error) {
+      if (Number(error?.status) === 422) throw error;
+      console.warn('[whatsapp.ride-booking] place details lookup failed; using selected suggestion', {
+        phone,
+        kind: selection.kind,
+        placeId: item.placeId,
+        message: error?.message || String(error),
+      });
+    }
+  }
+  const coordinate = locationToPoint(place?.coordinate || item.coordinate);
+  if (!coordinate) {
+    await sendText(phone, 'That location has no usable map position. Please choose another result or share a pin.');
+    return false;
+  }
+
+  const label = placeToLabel(place, placeToLabel(item, 'WhatsApp selected location'));
+  const nextPayload = { ...(session.payload || {}) };
+  delete nextPayload.locationSuggestions;
+  if (selection.kind === 'pickup') {
+    nextPayload.pickupCoordinate = coordinate;
+    nextPayload.pickupLabel = label;
+    session.state = 'awaiting_dropoff';
+  } else {
+    nextPayload.dropoffCoordinate = coordinate;
+    nextPayload.dropoffLabel = label;
+    session.state = 'awaiting_passenger_count';
+  }
+  session.payload = nextPayload;
+  await saveSession(session);
+
+  logFlow(`state:${selection.kind}_search_selected`, {
+    phone,
+    nextState: session.state,
+    label,
+    coordinate,
+  });
+  if (selection.kind === 'pickup') await askDropoff(phone);
+  else await askPassengerCount(phone);
+  return true;
 }
 
 async function askPassengerCount(phone) {
@@ -1406,6 +1580,12 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
       return;
     }
 
+    const placeSelection = parsePlaceSelectionAction(action);
+    if (placeSelection && ['awaiting_pickup', 'awaiting_dropoff'].includes(session.state)) {
+      await selectWhatsAppPlace({ phone, session, selection: placeSelection });
+      return;
+    }
+
     if (session.state === 'awaiting_pickup') {
       const point = locationToPoint(message?.location);
       console.log('[whatsapp.ride-booking] pickup location received', {
@@ -1415,11 +1595,18 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         parsedPoint: point,
       });
       if (!point) {
-        await askPickup(phone);
+        await searchWhatsAppPlaces({
+          phone,
+          session,
+          kind: 'pickup',
+          searchQuery: message?.text?.body,
+        });
         return;
       }
+      const nextPayload = { ...session.payload };
+      delete nextPayload.locationSuggestions;
       session.payload = {
-        ...session.payload,
+        ...nextPayload,
         pickupCoordinate: point,
         pickupLabel: locationToLabel(message.location, 'WhatsApp pickup pin'),
       };
@@ -1443,11 +1630,18 @@ export async function handleWhatsAppRideMessage(rawPhone, message) {
         parsedPoint: point,
       });
       if (!point) {
-        await askDropoff(phone);
+        await searchWhatsAppPlaces({
+          phone,
+          session,
+          kind: 'dropoff',
+          searchQuery: message?.text?.body,
+        });
         return;
       }
+      const nextPayload = { ...session.payload };
+      delete nextPayload.locationSuggestions;
       session.payload = {
-        ...session.payload,
+        ...nextPayload,
         dropoffCoordinate: point,
         dropoffLabel: locationToLabel(message.location, 'WhatsApp drop-off pin'),
       };

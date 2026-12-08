@@ -2262,7 +2262,7 @@ router.patch('/current-ride/:rideRequestId/complete', requireAuth, async (req, r
         charged: !!commissionResult?.charged,
         alreadyCharged: !!commissionResult?.alreadyCharged,
         commissionAmount: Number(commissionResult?.commissionAmount || 0),
-        commissionRatePercent: Number(commissionResult?.commissionRatePercent || 9.5),
+        commissionRatePercent: Number(commissionResult?.commissionRatePercent ?? 9.5),
         balanceAfter: commissionResult?.balanceAfter == null ? null : Number(commissionResult.balanceAfter),
       },
     });

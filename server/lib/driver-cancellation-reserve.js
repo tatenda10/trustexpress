@@ -1,5 +1,10 @@
 import { query, withTransaction } from '../db/connection.js';
 import { getDriverWalletSettings } from './driver-wallet-settings.js';
+import {
+  getCommissionWaiver,
+  recordCommissionWaiver,
+  resolveDriverCommissionPolicy,
+} from './market-commission.js';
 
 function normalizeMoney(value) {
   const amount = Number(value || 0);
@@ -89,8 +94,33 @@ export async function holdDriverCancellationCommission(connection, {
   }
 
   const settings = await getDriverWalletSettings();
-  const commissionRatePercent = Number(settings.commissionRatePercent || 9.5);
+  const policy = await resolveDriverCommissionPolicy({
+    driverUserId,
+    baseCommissionRatePercent: settings.commissionRatePercent,
+    connection,
+  });
   const normalizedFare = normalizeMoney(fareAmount);
+  const existingWaiver = await getCommissionWaiver({
+    driverUserId,
+    sourceType: 'trip_commission',
+    sourceId: rideRequestId,
+    connection,
+  });
+  if (existingWaiver || policy.commissionRatePercent <= 0) {
+    if (!existingWaiver) {
+      await recordCommissionWaiver({
+        driverUserId,
+        sourceType: 'trip_commission',
+        sourceId: rideRequestId,
+        policy,
+        fareAmount: normalizedFare,
+        currency,
+        connection,
+      });
+    }
+    return null;
+  }
+  const commissionRatePercent = Number(policy.commissionRatePercent ?? 9.5);
   const reservedAmount = normalizeMoney(normalizedFare * (commissionRatePercent / 100));
   if (!(reservedAmount > 0)) return null;
 
