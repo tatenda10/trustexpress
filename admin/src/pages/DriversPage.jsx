@@ -106,6 +106,16 @@ function formatJoined(value) {
   return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
+function formatTripValue(driver) {
+  const entries = Object.entries(driver?.totalTripValueByCurrency || {})
+    .filter(([, amount]) => Number(amount) !== 0)
+  if (entries.length) {
+    return entries.map(([currency, amount]) => `${currency} ${Number(amount).toFixed(2)}`).join(' / ')
+  }
+  const currency = driver?.registrationCountryCode === 'ZA' ? 'ZAR' : 'USD'
+  return `${currency} ${Number(driver?.totalTripValue || 0).toFixed(2)}`
+}
+
 function formatWalletBalance(wallet) {
   if (!wallet) return '-'
   const currency = String(wallet.currency || 'USD').toUpperCase()
@@ -368,6 +378,8 @@ export default function DriversPage({ countryCode = 'ZW' }) {
               <option value="email">Email</option>
               <option value="profileStatus">Profile status</option>
               <option value="vehicleStatus">Vehicle status</option>
+              <option value="completedRides">Completed rides</option>
+              <option value="totalTripValue">Total trip value</option>
             </select>
             <select
               value={sortOrder}
@@ -443,6 +455,9 @@ export default function DriversPage({ countryCode = 'ZW' }) {
                     <th className="px-4 py-3 font-semibold">Vehicle Status</th>
                     <th className="px-4 py-3 font-semibold">Wallet</th>
                     <th className="px-4 py-3 font-semibold">Vehicle</th>
+                    <th className="px-4 py-3 font-semibold">Completed Rides</th>
+                    <th className="px-4 py-3 font-semibold">Trip Value</th>
+                    <th className="px-4 py-3 font-semibold">Last Completed</th>
                     <th className="px-4 py-3 font-semibold">Joined</th>
                     <th className="rounded-tr-sm px-4 py-3 font-semibold text-right">Actions</th>
                   </>
@@ -452,13 +467,13 @@ export default function DriversPage({ countryCode = 'ZW' }) {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={isOnlineTab ? 6 : 7} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={isOnlineTab ? 6 : 10} className="px-4 py-8 text-center text-xs text-slate-500">
                     {isOnlineTab ? 'Loading online drivers...' : 'Loading drivers...'}
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={isOnlineTab ? 6 : 7} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={isOnlineTab ? 6 : 10} className="px-4 py-8 text-center text-xs text-slate-500">
                     {isOnlineTab ? 'No drivers are online right now.' : 'No drivers found.'}
                   </td>
                 </tr>
@@ -540,6 +555,9 @@ export default function DriversPage({ countryCode = 'ZW' }) {
                     <td className="px-4 py-3 text-slate-700">
                       {driver.vehicle ? `${driver.vehicle.make || ''} ${driver.vehicle.model || ''} ${driver.vehicle.numberPlate ? `(${driver.vehicle.numberPlate})` : ''}`.trim() : '-'}
                     </td>
+                    <td className="px-4 py-3 text-slate-700">{driver.completedRides || 0}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatTripValue(driver)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatJoined(driver.lastCompletedAt)}</td>
                     <td className="px-4 py-3 text-slate-700">{formatJoined(driver.createdAt)}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-3">

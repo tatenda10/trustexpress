@@ -346,6 +346,61 @@ function toDateValue(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+async function loadDriverRideStats(driverUserIds = []) {
+  const normalizedIds = Array.from(
+    new Set(driverUserIds.map((value) => String(value || '').trim()).filter(Boolean))
+  );
+  if (normalizedIds.length === 0) return new Map();
+
+  const placeholders = normalizedIds.map(() => '?').join(', ');
+  const rows = await query(
+    `SELECT
+       driver_user_id,
+       COALESCE(NULLIF(currency_code, ''), CASE WHEN country_code = 'ZA' THEN 'ZAR' ELSE 'USD' END) AS currency_code,
+       COUNT(CASE WHEN status = 'completed' THEN 1 END) AS completed_rides,
+       COALESCE(SUM(CASE
+         WHEN status = 'completed' THEN COALESCE(final_estimated_amount, estimated_amount, 0) + COALESCE(tip_amount, 0)
+         ELSE 0
+       END), 0) AS total_trip_value,
+       MAX(CASE WHEN status = 'completed' THEN COALESCE(completed_at, started_at, assigned_at, requested_at) END) AS last_completed_at
+     FROM ride_requests
+     WHERE driver_user_id IN (${placeholders})
+     GROUP BY driver_user_id, COALESCE(NULLIF(currency_code, ''), CASE WHEN country_code = 'ZA' THEN 'ZAR' ELSE 'USD' END)`,
+    normalizedIds
+  );
+
+  const stats = new Map();
+  for (const row of rows) {
+    const current = stats.get(row.driver_user_id) || {
+      completedRides: 0,
+      totalTripValue: 0,
+      totalTripValueByCurrency: {},
+      lastCompletedAt: null,
+    };
+    const currencyCode = String(row.currency_code || 'USD').toUpperCase();
+    const tripValue = Number(row.total_trip_value || 0);
+    current.completedRides += Number(row.completed_rides || 0);
+    current.totalTripValue += tripValue;
+    current.totalTripValueByCurrency[currencyCode] = Number(current.totalTripValueByCurrency[currencyCode] || 0) + tripValue;
+    if (!current.lastCompletedAt || new Date(row.last_completed_at || 0) > new Date(current.lastCompletedAt || 0)) {
+      current.lastCompletedAt = row.last_completed_at || current.lastCompletedAt;
+    }
+    stats.set(row.driver_user_id, current);
+  }
+  return stats;
+}
+
+function applyDriverRideStats(driver, statsMap) {
+  const stats = statsMap.get(driver.id);
+  return {
+    ...driver,
+    completedRides: Number(stats?.completedRides || 0),
+    totalTripValue: Number(stats?.totalTripValue || 0),
+    totalTripValueByCurrency: stats?.totalTripValueByCurrency || {},
+    lastCompletedAt: stats?.lastCompletedAt || null,
+  };
+}
+
 function deriveVerificationBucket(item) {
   const profileStatus = item.profile?.status || null;
   const vehicleStatus = item.vehicle?.status || null;
@@ -429,9 +484,11 @@ router.get('/', requireAdminAuth, requirePermission('drivers.read'), async (req,
       vehicleRows.forEach((r) => vehicleByUser.set(r.driver_user_id, r));
     }
 
-    let drivers = users.map((user) =>
-      mapDriverFromClerkAndMysql(user, identityByUser.get(user.id) || null, vehicleByUser.get(user.id) || null)
-    );
+    const driverRideStats = await loadDriverRideStats(driverIds);
+    let drivers = users.map((user) => applyDriverRideStats(
+      mapDriverFromClerkAndMysql(user, identityByUser.get(user.id) || null, vehicleByUser.get(user.id) || null),
+      driverRideStats
+    ));
 
     if (countryCode === 'ZA') {
       drivers = drivers.filter((item) => item.registrationCountryCode === 'ZA');
@@ -494,6 +551,12 @@ router.get('/', requireAdminAuth, requirePermission('drivers.read'), async (req,
       } else if (sortBy === 'vehicleStatus') {
         left = String(a.vehicle?.status || '').toLowerCase();
         right = String(b.vehicle?.status || '').toLowerCase();
+      } else if (sortBy === 'completedRides') {
+        left = Number(a.completedRides || 0);
+        right = Number(b.completedRides || 0);
+      } else if (sortBy === 'totalTripValue') {
+        left = Number(a.totalTripValue || 0);
+        right = Number(b.totalTripValue || 0);
       } else {
         left = toDateValue(a.createdAt);
         right = toDateValue(b.createdAt);
