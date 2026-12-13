@@ -303,10 +303,11 @@ async function ensurePassengerSession(phone, session) {
 
 async function sendSupportMenu(phone) {
   await sendText(phone, 'Trust Express support. What do you need help with?');
-  await sendButtons(phone, 'Choose support option:', [
-    { id: 'support_report', title: 'Report Issue' },
-    { id: 'support_lost_item', title: 'Lost Item' },
-    { id: 'menu', title: 'Main Menu' },
+  await sendList(phone, 'Choose support option:', 'Support options', [
+    { id: 'support_live_agent', title: 'Chat to an agent', description: 'Start a live support conversation' },
+    { id: 'support_report', title: 'Report Issue', description: 'Report a problem with a ride' },
+    { id: 'support_lost_item', title: 'Lost Item', description: 'Report something left in a vehicle' },
+    { id: 'menu', title: 'Main Menu', description: 'Return to the main menu' },
   ]);
 }
 
@@ -349,7 +350,10 @@ function parseSupportRideAction(action) {
 }
 
 async function createWhatsAppSupportThreadMessage({ passenger, phone, subject, message }) {
-  const thread = await getOrCreateSupportThreadForUser(passenger.passengerUserId, 'passenger');
+  const thread = await getOrCreateSupportThreadForUser(passenger.passengerUserId, 'passenger', {
+    channel: 'whatsapp',
+    whatsappPhone: phone,
+  });
   const text = [
     subject ? `[WhatsApp] ${subject}` : '[WhatsApp] Support message',
     `Phone: +${phone}`,
@@ -507,6 +511,57 @@ async function createLostItemReport({ phone, passenger, rideRequestId, descripti
 
 async function handleSupportFlow(phone, action, message, session) {
   const rideSelection = parseSupportRideAction(action);
+  if (action === 'support_live_agent') {
+    const passenger = await ensurePassengerSession(phone, session);
+    if (!passenger.registered) {
+      session.state = 'registration_awaiting_name';
+      session.payload = {};
+      await saveSession(session);
+      await askRegistrationName(phone);
+      return true;
+    }
+    const thread = await getOrCreateSupportThreadForUser(passenger.passengerUserId, 'passenger', {
+      channel: 'whatsapp',
+      whatsappPhone: phone,
+    });
+    await createSupportMessage({
+      threadId: thread.id,
+      senderType: 'passenger',
+      senderUserId: passenger.passengerUserId,
+      message: 'Live support requested via WhatsApp.',
+    });
+    session.state = 'support_live_chat';
+    session.payload = { ...(session.payload || {}), supportThreadId: thread.id };
+    await saveSession(session);
+    await sendText(phone, 'You are now chatting with Trust Express support. Type your message below. Send MENU when you want to leave support chat.');
+    return true;
+  }
+  if (session.state === 'support_live_chat') {
+    if (action === 'menu') {
+      session.state = 'idle';
+      await saveSession(session);
+      await sendKnownPassengerMenu(phone, session.payload?.passengerName || 'there');
+      return true;
+    }
+    const text = String(message?.text?.body || '').trim();
+    if (!text) {
+      await sendText(phone, 'Please type your support message, or send MENU to return to the main menu.');
+      return true;
+    }
+    const passenger = await ensurePassengerSession(phone, session);
+    const thread = await getOrCreateSupportThreadForUser(passenger.passengerUserId, 'passenger', {
+      channel: 'whatsapp',
+      whatsappPhone: phone,
+    });
+    await createSupportMessage({
+      threadId: thread.id,
+      senderType: 'passenger',
+      senderUserId: passenger.passengerUserId,
+      message: text,
+    });
+    await sendText(phone, 'Message sent to support. An agent will reply here.');
+    return true;
+  }
   if (action === 'support_report') {
     await askSupportRideSelection(phone, session, 'report');
     return true;

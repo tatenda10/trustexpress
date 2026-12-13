@@ -42,6 +42,7 @@ export function shapeSupportAgentSettings(row) {
   const trainingContent = normalizeText(row?.training_content, buildDefaultSupportAgentTrainingContent());
   return {
     enabled: coerceBoolean(row?.enabled),
+    autoAssignmentEnabled: coerceBoolean(row?.auto_assignment_enabled),
     provider: normalizeText(row?.provider, DEFAULT_PROVIDER),
     model: resolveActiveModel(row?.model),
     systemPrompt: normalizeText(row?.system_prompt, DEFAULT_SUPPORT_AGENT_SYSTEM_PROMPT),
@@ -90,6 +91,7 @@ export async function getSupportAgentSettings() {
 
 export async function updateSupportAgentSettings({
   enabled,
+  autoAssignmentEnabled,
   provider,
   model,
   systemPrompt,
@@ -98,11 +100,15 @@ export async function updateSupportAgentSettings({
 }) {
   await ensureSupportAgentSettingsRow();
   const nextEnabled = enabled === undefined ? undefined : (coerceBoolean(enabled) ? 1 : 0);
+  const nextAutoAssignmentEnabled = autoAssignmentEnabled === undefined
+    ? undefined
+    : (coerceBoolean(autoAssignmentEnabled) ? 1 : 0);
   const current = await getSupportAgentSettings();
 
   await query(
     `UPDATE support_agent_settings
      SET enabled = ?,
+         auto_assignment_enabled = ?,
          provider = ?,
          model = ?,
          system_prompt = ?,
@@ -112,6 +118,7 @@ export async function updateSupportAgentSettings({
      WHERE id = 1`,
     [
       nextEnabled ?? (current.enabled ? 1 : 0),
+      nextAutoAssignmentEnabled ?? (current.autoAssignmentEnabled ? 1 : 0),
       normalizeText(provider, current.provider),
       normalizeText(model, current.model),
       normalizeText(systemPrompt, current.systemPrompt),

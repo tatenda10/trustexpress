@@ -4,6 +4,7 @@ import { requireAdminAuth } from '../middleware/adminAuth.js';
 import { requirePermission } from '../middleware/requirePermission.js';
 import { getUserById, toAppUser } from '../lib/users.js';
 import {
+  assignSupportThread,
   autoCloseInactiveSupportThreads,
   createSupportMessage,
   deleteSupportThread,
@@ -16,6 +17,7 @@ import {
   shapeSupportThread,
   updateSupportThreadStatus,
 } from '../lib/support-chat.js';
+import { sendText as sendWhatsAppText } from '../lib/whatsapp/cloud-api.js';
 import { emitSupportChatMessageToUser } from '../lib/realtime.js';
 import { sendExpoPushNotifications } from '../lib/push.js';
 import {
@@ -108,6 +110,7 @@ router.put('/agent/settings', requireAdminAuth, requirePermission('support.manag
   try {
     const settings = await updateSupportAgentSettings({
       enabled: req.body?.enabled,
+      autoAssignmentEnabled: req.body?.autoAssignmentEnabled,
       provider: req.body?.provider,
       model: req.body?.model,
       systemPrompt: req.body?.systemPrompt,
@@ -152,6 +155,7 @@ router.get('/threads', requireAdminAuth, requirePermission('support.read'), asyn
     await pruneEmptySupportThreads();
     const status = String(req.query.status || 'all').toLowerCase();
     const filter = String(req.query.filter || 'all').toLowerCase();
+    const assignment = String(req.query.assignment || 'all').toLowerCase();
     const search = String(req.query.q || '').trim().toLowerCase();
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(50, Math.max(5, Number.parseInt(req.query.pageSize, 10) || 10));
@@ -167,6 +171,11 @@ router.get('/threads', requireAdminAuth, requirePermission('support.read'), asyn
     }
     if (filter === 'replied') {
       threads = threads.filter((thread) => thread.latestSenderType === 'admin');
+    }
+    if (assignment === 'mine') {
+      threads = threads.filter((thread) => Number(thread.assignedAdminId) === Number(req.admin.id));
+    } else if (assignment === 'unassigned') {
+      threads = threads.filter((thread) => !thread.assignedAdminId);
     }
     const enriched = await Promise.all(threads.map(enrichThread));
     let filteredThreads = enriched;
@@ -244,6 +253,66 @@ router.get('/threads/:threadId/messages', requireAdminAuth, requirePermission('s
   }
 });
 
+router.get('/agents', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+  try {
+    const rows = await query(
+      `SELECT DISTINCT a.id, a.full_name, a.email
+       FROM admin_users a
+       LEFT JOIN admin_user_roles aur ON aur.admin_user_id = a.id
+       LEFT JOIN roles r ON r.id = aur.role_id
+       LEFT JOIN role_permissions rp ON rp.role_id = aur.role_id
+       LEFT JOIN permissions p ON p.id = rp.permission_id
+       WHERE a.is_active = 1
+         AND (a.role = 'super_admin' OR r.slug = 'support_admin')
+       ORDER BY a.full_name ASC, a.email ASC`
+    );
+    return res.json({ agents: rows.map((row) => ({
+      id: Number(row.id),
+      fullName: row.full_name || null,
+      email: row.email || null,
+    })) });
+  } catch (err) {
+    console.error('GET /api/admin/support/agents', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+  try {
+    const threadId = Number(req.params.threadId);
+    const requestedAdminId = req.body?.adminUserId;
+    const adminUserId = requestedAdminId === null || requestedAdminId === '' ? null : Number(requestedAdminId);
+    if (!Number.isFinite(threadId) || threadId <= 0) {
+      return res.status(400).json({ error: 'Valid threadId required' });
+    }
+    if (adminUserId !== null && (!Number.isFinite(adminUserId) || adminUserId <= 0)) {
+      return res.status(400).json({ error: 'Valid adminUserId required' });
+    }
+    if (adminUserId !== null) {
+      const [eligible] = await query(
+        `SELECT DISTINCT a.id
+         FROM admin_users a
+         LEFT JOIN admin_user_roles aur ON aur.admin_user_id = a.id
+         LEFT JOIN roles r ON r.id = aur.role_id
+         LEFT JOIN role_permissions rp ON rp.role_id = aur.role_id
+         LEFT JOIN permissions p ON p.id = rp.permission_id
+         WHERE a.id = ? AND a.is_active = 1
+           AND (a.role = 'super_admin' OR r.slug = 'support_admin')
+         LIMIT 1`,
+        [adminUserId]
+      );
+      if (!eligible) return res.status(400).json({ error: 'Selected admin is not an active support agent' });
+    }
+    const existing = await getSupportThreadById(threadId);
+    if (!existing) return res.status(404).json({ error: 'Support thread not found' });
+    const updated = await assignSupportThread(threadId, adminUserId);
+    return res.json({ thread: await enrichThread(updated) });
+  } catch (err) {
+    console.error('PATCH /api/admin/support/threads/:threadId/assignment', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
   try {
     const threadId = Number(req.params.threadId);
@@ -275,6 +344,19 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
       messageRecord,
     });
 
+    let deliveryWarning = null;
+    if (String(threadRow.channel || '') === 'whatsapp' || String(threadRow.user_id || '').startsWith('whatsapp:')) {
+      const whatsappPhone = String(threadRow.whatsapp_phone || threadRow.user_id.replace(/^whatsapp:/, '')).replace(/\D/g, '');
+      if (whatsappPhone && message) {
+        try {
+          await sendWhatsAppText(whatsappPhone, message);
+        } catch (whatsappError) {
+          console.error('Failed to send support reply to WhatsApp', whatsappError);
+          deliveryWarning = 'Reply was saved, but WhatsApp delivery failed.';
+        }
+      }
+    }
+
     try {
       const clerkUser = await getUserById(threadRow.user_id);
       const pushToken = String(clerkUser?.privateMetadata?.pushToken || '').trim();
@@ -295,7 +377,7 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
       console.error('Failed to send support reply push', pushError);
     }
 
-    return res.status(201).json({ messageRecord });
+    return res.status(201).json({ messageRecord, deliveryWarning });
   } catch (err) {
     console.error('POST /api/admin/support/threads/:threadId/messages', err);
     return res.status(500).json({ error: 'Server error' });

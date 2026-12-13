@@ -14,6 +14,7 @@ export default function SupportAgentPage() {
   const [trainingSections, setTrainingSections] = useState([])
   const [settings, setSettings] = useState({
     enabled: false,
+    autoAssignmentEnabled: false,
     provider: 'claude',
     model: 'claude-sonnet-4-6',
     systemPrompt: '',
@@ -56,6 +57,7 @@ export default function SupportAgentPage() {
         `${BASE_URL}/api/admin/support/agent/settings`,
         {
           enabled: settings.enabled,
+          autoAssignmentEnabled: settings.autoAssignmentEnabled,
           provider: settings.provider,
           model: settings.model,
           systemPrompt: settings.systemPrompt,
@@ -148,6 +150,19 @@ export default function SupportAgentPage() {
                   type="checkbox"
                   checked={!!settings.enabled}
                   onChange={(event) => setSettings((prev) => ({ ...prev, enabled: event.target.checked }))}
+                  className="h-5 w-5"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-4 border border-slate-200 bg-slate-50 px-3 py-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Automatic live-agent assignment</p>
+                  <p className="text-xs text-slate-500">Assign each new unassigned conversation to the active support agent with the fewest open cases.</p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={!!settings.autoAssignmentEnabled}
+                  onChange={(event) => setSettings((prev) => ({ ...prev, autoAssignmentEnabled: event.target.checked }))}
                   className="h-5 w-5"
                 />
               </label>

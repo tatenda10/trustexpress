@@ -1,4 +1,5 @@
 import { query } from '../db/connection.js';
+import { autoAssignSupportThread } from './support-assignment.js';
 
 const SUPPORT_AUTO_CLOSE_HOURS = 24;
 
@@ -27,7 +28,16 @@ export function shapeSupportThread(row) {
     id: row.id,
     userId: row.user_id,
     userRole: row.user_role,
+    channel: row.channel || 'app',
+    whatsappPhone: row.whatsapp_phone || null,
     status: row.status || 'open',
+    assignedAdminId: row.assigned_admin_id === null ? null : Number(row.assigned_admin_id),
+    assignedAt: row.assigned_at ? new Date(row.assigned_at).toISOString() : null,
+    assignedAgent: row.assigned_admin_id ? {
+      id: Number(row.assigned_admin_id),
+      fullName: row.assigned_admin_name || null,
+      email: row.assigned_admin_email || null,
+    } : null,
     lastMessageAt: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
@@ -116,15 +126,28 @@ export async function getSupportThreadForUser(userId, role) {
   return row || null;
 }
 
-export async function getOrCreateSupportThreadForUser(userId, role) {
+export async function getOrCreateSupportThreadForUser(userId, role, { channel = null, whatsappPhone = null } = {}) {
   const normalizedRole = normalizeSupportRole(role);
   const existing = await getSupportThreadForUser(userId, normalizedRole);
-  if (existing) return existing;
+  if (existing) {
+    if (channel || whatsappPhone) {
+      await query(
+        `UPDATE support_threads
+         SET channel = COALESCE(?, channel),
+             whatsapp_phone = COALESCE(?, whatsapp_phone),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [channel, whatsappPhone, existing.id]
+      );
+      return getSupportThreadById(existing.id);
+    }
+    return existing;
+  }
 
   const result = await query(
-    `INSERT INTO support_threads (user_id, user_role, status)
-     VALUES (?, ?, 'open')`,
-    [userId, normalizedRole]
+    `INSERT INTO support_threads (user_id, user_role, channel, whatsapp_phone, status)
+     VALUES (?, ?, ?, ?, 'open')`,
+    [userId, normalizedRole, channel || 'app', whatsappPhone]
   );
 
   return getSupportThreadById(result.insertId);
@@ -198,6 +221,17 @@ export async function createSupportMessage({
     [threadId]
   );
 
+  if (senderType === 'driver' || senderType === 'passenger') {
+    try {
+      await autoAssignSupportThread(threadId);
+    } catch (assignmentError) {
+      console.error('[support.assignment] automatic assignment failed', {
+        threadId,
+        message: assignmentError?.message || String(assignmentError),
+      });
+    }
+  }
+
   const [row] = await query(
     `SELECT *
      FROM support_messages
@@ -212,10 +246,13 @@ export async function listSupportThreads() {
   const rows = await query(
     `SELECT
        t.*,
+       assigned_admin.full_name AS assigned_admin_name,
+       assigned_admin.email AS assigned_admin_email,
        m.message AS latest_message,
        m.attachment_url AS latest_attachment_url,
        m.sender_type AS latest_sender_type
      FROM support_threads t
+     LEFT JOIN admin_users assigned_admin ON assigned_admin.id = t.assigned_admin_id
      INNER JOIN support_messages m
        ON m.id = (
          SELECT sm.id
@@ -231,6 +268,18 @@ export async function listSupportThreads() {
      ORDER BY COALESCE(t.last_message_at, t.updated_at, t.created_at) DESC, t.id DESC`
   );
   return Array.isArray(rows) ? rows : [];
+}
+
+export async function assignSupportThread(threadId, adminUserId = null) {
+  await query(
+    `UPDATE support_threads
+     SET assigned_admin_id = ?,
+         assigned_at = CASE WHEN ? IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [adminUserId, adminUserId, threadId]
+  );
+  return getSupportThreadById(threadId);
 }
 
 export async function searchSupportThreadIdsByMessage(searchTerm) {

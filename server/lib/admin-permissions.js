@@ -81,13 +81,8 @@ export const DEFAULT_ROLE_MAPPINGS = {
   support_admin: [
     'support.read',
     'ride_ops.read',
-    'live_map.read',
     'drivers.read',
     'passengers.read',
-    'passengers.manage',
-    'account_restrictions.read',
-    'account_restrictions.manage',
-    'notifications.manage',
   ],
 
   finance_admin: [

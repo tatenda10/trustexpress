@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import { useAuth } from '../authcontext/AuthContext'
 import BASE_URL from '../context/Api'
@@ -46,6 +46,11 @@ export default function SupportInboxPage() {
   const [draft, setDraft] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [messageFilter, setMessageFilter] = useState('all')
+  const [assignmentFilter, setAssignmentFilter] = useState('all')
+  const [agents, setAgents] = useState([])
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  )
   const [searchInput, setSearchInput] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [loadingThreads, setLoadingThreads] = useState(false)
@@ -54,6 +59,7 @@ export default function SupportInboxPage() {
   const [updatingThread, setUpdatingThread] = useState(false)
   const [agentSettings, setAgentSettings] = useState(null)
   const [error, setError] = useState('')
+  const knownThreadActivity = useRef(new Map())
 
   const loadThreads = async ({ silent = false } = {}) => {
     if (!silent) setLoadingThreads(true)
@@ -63,12 +69,32 @@ export default function SupportInboxPage() {
         params: {
           status: statusFilter,
           filter: messageFilter,
+          assignment: assignmentFilter,
           q: appliedSearch,
           page: pagination.page,
           pageSize: pagination.pageSize,
         },
       })
       const nextThreads = Array.isArray(data?.threads) ? data.threads : []
+      if (silent && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        nextThreads.forEach((thread) => {
+          const activity = thread.lastMessageAt || thread.updatedAt || thread.createdAt || ''
+          const previous = knownThreadActivity.current.get(String(thread.id))
+          const relevant = !thread.assignedAdminId || Number(thread.assignedAdminId) === Number(admin?.id)
+          if (previous && previous !== activity && thread.latestSenderType !== 'admin' && relevant) {
+            new Notification(`New support message from ${getThreadName(thread)}`, {
+              body: thread.latestMessage || 'Open the support inbox to reply.',
+              tag: `support-thread-${thread.id}`,
+            })
+          }
+        })
+      }
+      nextThreads.forEach((thread) => {
+        knownThreadActivity.current.set(
+          String(thread.id),
+          thread.lastMessageAt || thread.updatedAt || thread.createdAt || ''
+        )
+      })
       const nextPagination = data?.pagination || { total: nextThreads.length, page: 1, pageSize: pagination.pageSize, totalPages: 1 }
       setThreads(nextThreads)
       setPagination((prev) => ({
@@ -104,6 +130,15 @@ export default function SupportInboxPage() {
     }
   }
 
+  const loadAgents = async () => {
+    try {
+      const { data } = await axios.get(`${BASE_URL}/api/admin/support/agents`, { headers })
+      setAgents(Array.isArray(data?.agents) ? data.agents : [])
+    } catch {
+      setAgents([])
+    }
+  }
+
   const loadMessages = async (threadId, { silent = false } = {}) => {
     if (!threadId) {
       setSelectedThread(null)
@@ -130,8 +165,9 @@ export default function SupportInboxPage() {
   useEffect(() => {
     loadThreads()
     loadAgentSettings()
+    loadAgents()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, statusFilter, messageFilter, appliedSearch, pagination.page, pagination.pageSize])
+  }, [token, statusFilter, messageFilter, assignmentFilter, appliedSearch, pagination.page, pagination.pageSize])
 
   useEffect(() => {
     if (!selectedThreadId) return
@@ -146,7 +182,31 @@ export default function SupportInboxPage() {
     }, 5000)
     return () => clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedThreadId, token, statusFilter, messageFilter, appliedSearch, pagination.page, pagination.pageSize])
+  }, [selectedThreadId, token, statusFilter, messageFilter, assignmentFilter, appliedSearch, pagination.page, pagination.pageSize])
+
+  const enableNotifications = async () => {
+    if (typeof Notification === 'undefined') return
+    const permission = await Notification.requestPermission()
+    setNotificationsEnabled(permission === 'granted')
+  }
+
+  const assignThread = async (adminUserId) => {
+    if (!selectedThreadId || updatingThread) return
+    setUpdatingThread(true)
+    try {
+      const { data } = await axios.patch(
+        `${BASE_URL}/api/admin/support/threads/${selectedThreadId}/assignment`,
+        { adminUserId: adminUserId || null },
+        { headers },
+      )
+      setSelectedThread((prev) => ({ ...prev, ...(data?.thread || {}) }))
+      await loadThreads({ silent: true })
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || 'Failed to assign support conversation')
+    } finally {
+      setUpdatingThread(false)
+    }
+  }
 
   const applySearch = () => {
     setPagination((prev) => ({ ...prev, page: 1 }))
@@ -170,6 +230,7 @@ export default function SupportInboxPage() {
       )
       setMessages((prev) => [...prev, data.messageRecord].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)))
       setDraft('')
+      if (data?.deliveryWarning) setError(data.deliveryWarning)
       loadThreads()
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'Failed to send reply')
@@ -249,13 +310,30 @@ export default function SupportInboxPage() {
             <span className="text-xs text-slate-500">
               {agentSettings?.hasApiKey ? 'API key configured' : 'Claude API key missing'}
             </span>
+            <span className={`inline-flex rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] ${
+              agentSettings?.autoAssignmentEnabled ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-600'
+            }`}>
+              Auto assignment {agentSettings?.autoAssignmentEnabled ? 'on' : 'off'}
+            </span>
           </div>
-          <Link
-            to="/dashboard/support-agent"
-            className="inline-flex h-10 items-center justify-center border border-slate-300 px-4 text-xs font-semibold uppercase tracking-[0.16em] text-slate-700 hover:bg-slate-50"
-          >
-            Manage support agent
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={enableNotifications}
+              disabled={notificationsEnabled}
+              className="inline-flex h-10 items-center justify-center border border-slate-300 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:bg-emerald-50 disabled:text-emerald-700"
+            >
+              {notificationsEnabled ? 'Notifications enabled' : 'Enable notifications'}
+            </button>
+            {canManageSupport ? (
+              <Link
+                to="/dashboard/support-agent"
+                className="inline-flex h-10 items-center justify-center border border-slate-300 px-4 text-xs font-semibold uppercase tracking-[0.16em] text-slate-700 hover:bg-slate-50"
+              >
+                Manage support agent
+              </Link>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -285,7 +363,7 @@ export default function SupportInboxPage() {
                   Search
                 </button>
               </div>
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-2 sm:grid-cols-3">
               <select
                 value={statusFilter}
                 onChange={(event) => onFilterChange(setStatusFilter, event.target.value)}
@@ -304,6 +382,15 @@ export default function SupportInboxPage() {
                 <option value="new">New messages</option>
                 <option value="waiting_admin">Waiting on admin</option>
                 <option value="replied">Admin replied</option>
+              </select>
+              <select
+                value={assignmentFilter}
+                onChange={(event) => onFilterChange(setAssignmentFilter, event.target.value)}
+                className="h-10 border border-slate-300 bg-white px-2 text-xs"
+              >
+                <option value="all">All assignments</option>
+                <option value="mine">Assigned to me</option>
+                <option value="unassigned">Unassigned</option>
               </select>
               </div>
             </div>
@@ -343,6 +430,11 @@ export default function SupportInboxPage() {
                       {thread.latestSenderType !== 'admin' ? (
                         <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-700">
                           New
+                        </span>
+                      ) : null}
+                      {thread.channel === 'whatsapp' ? (
+                        <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">
+                          WhatsApp
                         </span>
                       ) : null}
                     </div>
@@ -413,6 +505,39 @@ export default function SupportInboxPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {selectedThread?.user?.id ? (
+                      <Link
+                        to={selectedThread.user.role === 'driver'
+                          ? `/dashboard/drivers/${encodeURIComponent(selectedThread.user.id)}`
+                          : `/dashboard/passengers/${encodeURIComponent(selectedThread.user.id)}`}
+                        className="border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        View account
+                      </Link>
+                    ) : null}
+                    <select
+                      value={selectedThread?.assignedAdminId || ''}
+                      onChange={(event) => assignThread(event.target.value)}
+                      disabled={updatingThread}
+                      className="h-9 border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:opacity-50"
+                    >
+                      <option value="">Unassigned</option>
+                      {agents.map((agent) => (
+                        <option key={agent.id} value={agent.id}>
+                          {agent.fullName || agent.email || `Agent ${agent.id}`}
+                        </option>
+                      ))}
+                    </select>
+                    {!selectedThread?.assignedAdminId && admin?.id ? (
+                      <button
+                        type="button"
+                        onClick={() => assignThread(admin.id)}
+                        disabled={updatingThread}
+                        className="border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                      >
+                        Assign to me
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => updateThreadStatus(selectedThread?.status === 'closed' ? 'open' : 'closed')}

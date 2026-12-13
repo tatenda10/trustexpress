@@ -223,13 +223,17 @@ export default function AdminSidebar({ admin, mobile = false, onClose = null }) 
   const navigate = useNavigate()
   const menuRef = useRef(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const { can, admin: authAdmin, token, clearSession } = useAuth()
+  const { can, admin: authAdmin, roles, token, clearSession } = useAuth()
   const isSuperAdmin = authAdmin?.role === 'super_admin'
+  const isSupportAgent = !isSuperAdmin && roles.some((role) => role?.slug === 'support_admin')
 
   const visibleSections = navSections
     .map((section) => ({
       ...section,
-      items: section.items.filter((item) => !item.permission || isSuperAdmin || can(item.permission)),
+      items: section.items.filter((item) => {
+        if (isSupportAgent) return item.id === 'support'
+        return !item.permission || isSuperAdmin || can(item.permission)
+      }),
     }))
     .filter((section) => section.items.length > 0)
 
@@ -316,7 +320,9 @@ export default function AdminSidebar({ admin, mobile = false, onClose = null }) 
             </div>
             <div className="min-w-0">
               <p className="truncate text-[14px] font-semibold text-slate-100">{admin?.fullName || 'Admin User'}</p>
-              <p className="text-[12px] text-[#98a3bb]">{admin?.role === 'super_admin' ? 'Super Admin' : 'Admin'}</p>
+              <p className="text-[12px] text-[#98a3bb]">
+                {admin?.role === 'super_admin' ? 'Super Admin' : isSupportAgent ? 'Support Agent' : 'Admin'}
+              </p>
             </div>
           </button>
 
