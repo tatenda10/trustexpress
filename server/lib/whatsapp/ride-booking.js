@@ -6,7 +6,7 @@ import { assignAcceptedDriverToRide } from '../assign-ride-driver.js';
 import { buildPassengerSafetyPinPayload } from '../ride-safety-pin.js';
 import { normalizePhoneNumber } from '../phone-number.js';
 import { emitRideRequestRemovedFromDriver, emitRideStatusToDriver, emitRideStatusToPassenger } from '../realtime.js';
-import { createSupportMessage, getOrCreateSupportThreadForUser } from '../support-chat.js';
+import { createSupportMessage, getOrCreateSupportThreadForUser, getSupportThreadById } from '../support-chat.js';
 import {
   getWhatsAppRideByRideRequestId,
   loadSession,
@@ -116,6 +116,21 @@ function extractAction(message) {
   if (['delete account', 'remove account'].includes(text)) return 'delete_account';
   if (['cancel', 'stop'].includes(text)) return 'cancel_ride';
   return text || null;
+}
+
+function parseSupportRatingAction(action) {
+  const match = String(action || '').match(/^support_rating:(\d+):([1-5])$/);
+  if (!match) return null;
+  return {
+    threadId: Number(match[1]),
+    rating: Number(match[2]),
+  };
+}
+
+function supportAgentName(thread) {
+  return String(thread?.assigned_admin_name || thread?.assignedAgent?.fullName || '').trim()
+    || String(thread?.assigned_admin_email || thread?.assignedAgent?.email || '').trim()
+    || 'your support agent';
 }
 
 async function sendMainMenu(phone) {
@@ -510,6 +525,44 @@ async function createLostItemReport({ phone, passenger, rideRequestId, descripti
 }
 
 async function handleSupportFlow(phone, action, message, session) {
+  const supportRating = parseSupportRatingAction(action);
+  if (supportRating) {
+    const passenger = await ensurePassengerSession(phone, session);
+    const thread = await getSupportThreadById(supportRating.threadId);
+    if (
+      !passenger.registered
+      || !thread
+      || String(thread.user_id) !== String(passenger.passengerUserId)
+      || String(thread.user_role) !== 'passenger'
+    ) {
+      await sendText(phone, 'That support rating request is not valid for this account.');
+      return true;
+    }
+    if (String(thread.status || '') !== 'closed' || !thread.assigned_admin_id) {
+      await sendText(phone, 'This support conversation is not ready to be rated yet.');
+      return true;
+    }
+    await query(
+      `INSERT INTO support_agent_ratings (
+         thread_id, admin_user_id, user_id, user_role, rating, feedback
+       ) VALUES (?, ?, ?, 'passenger', ?, NULL)
+       ON DUPLICATE KEY UPDATE
+         admin_user_id = VALUES(admin_user_id),
+         rating = VALUES(rating),
+         feedback = NULL,
+         updated_at = CURRENT_TIMESTAMP`,
+      [thread.id, thread.assigned_admin_id, passenger.passengerUserId, supportRating.rating]
+    );
+    session.state = 'idle';
+    await saveSession(session);
+    await sendText(
+      phone,
+      `Thank you. You rated ${supportAgentName(thread)} ${supportRating.rating} out of 5 stars.`
+    );
+    await sendKnownPassengerMenu(phone, passenger.passengerName || session.payload?.passengerName || 'there');
+    return true;
+  }
+
   const rideSelection = parseSupportRideAction(action);
   if (action === 'support_live_agent') {
     const passenger = await ensurePassengerSession(phone, session);
@@ -530,10 +583,18 @@ async function handleSupportFlow(phone, action, message, session) {
       senderUserId: passenger.passengerUserId,
       message: 'Live support requested via WhatsApp.',
     });
+    const assignedThread = await getSupportThreadById(thread.id);
     session.state = 'support_live_chat';
-    session.payload = { ...(session.payload || {}), supportThreadId: thread.id };
+    session.payload = {
+      ...(session.payload || {}),
+      supportThreadId: thread.id,
+      supportAssignedAdminId: assignedThread?.assigned_admin_id || null,
+    };
     await saveSession(session);
     await sendText(phone, 'You are now chatting with Trust Express support. Type your message below. Send MENU when you want to leave support chat.');
+    if (assignedThread?.assigned_admin_id) {
+      await sendText(phone, `Hey, your agent ${supportAgentName(assignedThread)} has joined the chat.`);
+    }
     return true;
   }
   if (session.state === 'support_live_chat') {
@@ -559,6 +620,19 @@ async function handleSupportFlow(phone, action, message, session) {
       senderUserId: passenger.passengerUserId,
       message: text,
     });
+    const assignedThread = await getSupportThreadById(thread.id);
+    if (
+      assignedThread?.assigned_admin_id
+      && String(session.payload?.supportAssignedAdminId || '') !== String(assignedThread.assigned_admin_id)
+    ) {
+      session.payload = {
+        ...(session.payload || {}),
+        supportThreadId: thread.id,
+        supportAssignedAdminId: assignedThread.assigned_admin_id,
+      };
+      await saveSession(session);
+      await sendText(phone, `Hey, your agent ${supportAgentName(assignedThread)} has joined the chat.`);
+    }
     await sendText(phone, 'Message sent to support. An agent will reply here.');
     return true;
   }

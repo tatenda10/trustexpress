@@ -17,7 +17,7 @@ import {
   shapeSupportThread,
   updateSupportThreadStatus,
 } from '../lib/support-chat.js';
-import { sendText as sendWhatsAppText } from '../lib/whatsapp/cloud-api.js';
+import { sendList as sendWhatsAppList, sendText as sendWhatsAppText } from '../lib/whatsapp/cloud-api.js';
 import { emitSupportChatMessageToUser } from '../lib/realtime.js';
 import { sendExpoPushNotifications } from '../lib/push.js';
 import {
@@ -29,6 +29,41 @@ import {
 import { DEFAULT_SUPPORT_AGENT_SECTIONS } from '../lib/support-agent-training.js';
 
 const router = Router();
+
+function getSupportWhatsAppPhone(thread) {
+  if (String(thread?.channel || '') !== 'whatsapp' && !String(thread?.user_id || '').startsWith('whatsapp:')) {
+    return null;
+  }
+  return String(thread?.whatsapp_phone || String(thread?.user_id || '').replace(/^whatsapp:/, '')).replace(/\D/g, '') || null;
+}
+
+function getAssignedAgentName(thread) {
+  return String(thread?.assigned_admin_name || '').trim()
+    || String(thread?.assigned_admin_email || '').trim()
+    || 'your support agent';
+}
+
+async function notifyWhatsAppAgentJoined(thread) {
+  const phone = getSupportWhatsAppPhone(thread);
+  if (!phone || !thread?.assigned_admin_id) return;
+  await sendWhatsAppText(phone, `Hey, your agent ${getAssignedAgentName(thread)} has joined the chat.`);
+}
+
+async function requestWhatsAppAgentRating(thread) {
+  const phone = getSupportWhatsAppPhone(thread);
+  if (!phone || !thread?.assigned_admin_id) return;
+  const agentName = getAssignedAgentName(thread);
+  await sendWhatsAppList(
+    phone,
+    `Your support conversation has been closed. How would you rate ${agentName}?`,
+    'Rate your agent',
+    [5, 4, 3, 2, 1].map((rating) => ({
+      id: `support_rating:${thread.id}:${rating}`,
+      title: `${rating} star${rating === 1 ? '' : 's'}`,
+      description: rating === 5 ? 'Excellent support' : rating === 1 ? 'Poor support' : undefined,
+    }))
+  );
+}
 
 async function enrichThread(row) {
   const thread = shapeSupportThread(row);
@@ -312,6 +347,13 @@ router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermissio
     const existing = await getSupportThreadById(threadId);
     if (!existing) return res.status(404).json({ error: 'Support thread not found' });
     const updated = await assignSupportThread(threadId, adminUserId);
+    if (adminUserId && Number(existing.assigned_admin_id || 0) !== Number(adminUserId)) {
+      try {
+        await notifyWhatsAppAgentJoined(updated);
+      } catch (whatsappError) {
+        console.error('Failed to send WhatsApp support assignment', whatsappError);
+      }
+    }
     return res.json({ thread: await enrichThread(updated) });
   } catch (err) {
     console.error('PATCH /api/admin/support/threads/:threadId/assignment', err);
@@ -331,15 +373,19 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
       return res.status(400).json({ error: 'message or photo is required' });
     }
 
-    const threadRow = await getSupportThreadById(threadId);
+    let threadRow = await getSupportThreadById(threadId);
     if (!threadRow) {
       return res.status(404).json({ error: 'Support thread not found' });
     }
 
     if (!threadRow.assigned_admin_id) {
       await assignSupportThread(threadId, req.admin.id);
-      threadRow.assigned_admin_id = req.admin.id;
-      threadRow.assigned_at = new Date();
+      threadRow = await getSupportThreadById(threadId);
+      try {
+        await notifyWhatsAppAgentJoined(threadRow);
+      } catch (whatsappError) {
+        console.error('Failed to send WhatsApp support assignment', whatsappError);
+      }
     }
 
     const created = await createSupportMessage({
@@ -413,6 +459,13 @@ router.patch('/threads/:threadId/status', requireAdminAuth, requirePermission('s
     }
 
     const updated = await updateSupportThreadStatus(threadId, status);
+    if (status === 'closed' && String(threadRow.status || '') !== 'closed' && !updated?.support_rating) {
+      try {
+        await requestWhatsAppAgentRating(updated);
+      } catch (whatsappError) {
+        console.error('Failed to send WhatsApp support rating request', whatsappError);
+      }
+    }
     const enriched = await enrichThread(updated);
     return res.json({ thread: enriched });
   } catch (err) {
