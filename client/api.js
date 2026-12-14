@@ -756,6 +756,16 @@ export async function sendSupportMessage(token, payload = {}) {
   }, token);
 }
 
+export async function rateSupportAgent(token, payload = {}) {
+  return apiFetch('/api/users/support/rating', {
+    method: 'POST',
+    body: JSON.stringify({
+      rating: Number(payload?.rating || 0),
+      feedback: payload?.feedback || '',
+    }),
+  }, token);
+}
+
 export async function cancelRideRequest(token, rideRequestId, reason) {
   return apiFetch(`/api/rides/passenger/${rideRequestId}/cancel`, {
     method: 'PATCH',

@@ -37,6 +37,15 @@ export function shapeSupportThread(row) {
       id: Number(row.assigned_admin_id),
       fullName: row.assigned_admin_name || null,
       email: row.assigned_admin_email || null,
+      averageRating: row.assigned_admin_average_rating === null || row.assigned_admin_average_rating === undefined
+        ? null
+        : Number(row.assigned_admin_average_rating),
+      ratingCount: Number(row.assigned_admin_rating_count || 0),
+    } : null,
+    supportRating: row.support_rating ? {
+      rating: Number(row.support_rating),
+      feedback: row.support_rating_feedback || null,
+      ratedAt: row.support_rated_at ? new Date(row.support_rated_at).toISOString() : null,
     } : null,
     lastMessageAt: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
@@ -67,8 +76,22 @@ export function shapeSupportMessage(row) {
 
 export async function getSupportThreadById(threadId) {
   const [row] = await query(
-    `SELECT t.*
+    `SELECT t.*,
+            assigned_admin.full_name AS assigned_admin_name,
+            assigned_admin.email AS assigned_admin_email,
+            agent_rating.average_rating AS assigned_admin_average_rating,
+            agent_rating.rating_count AS assigned_admin_rating_count,
+            thread_rating.rating AS support_rating,
+            thread_rating.feedback AS support_rating_feedback,
+            thread_rating.created_at AS support_rated_at
      FROM support_threads t
+     LEFT JOIN admin_users assigned_admin ON assigned_admin.id = t.assigned_admin_id
+     LEFT JOIN (
+       SELECT admin_user_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+       FROM support_agent_ratings
+       GROUP BY admin_user_id
+     ) agent_rating ON agent_rating.admin_user_id = t.assigned_admin_id
+     LEFT JOIN support_agent_ratings thread_rating ON thread_rating.thread_id = t.id
      WHERE t.id = ?
      LIMIT 1`,
     [threadId]
@@ -117,8 +140,22 @@ export async function pruneEmptySupportThreads() {
 
 export async function getSupportThreadForUser(userId, role) {
   const [row] = await query(
-    `SELECT t.*
+    `SELECT t.*,
+            assigned_admin.full_name AS assigned_admin_name,
+            assigned_admin.email AS assigned_admin_email,
+            agent_rating.average_rating AS assigned_admin_average_rating,
+            agent_rating.rating_count AS assigned_admin_rating_count,
+            thread_rating.rating AS support_rating,
+            thread_rating.feedback AS support_rating_feedback,
+            thread_rating.created_at AS support_rated_at
      FROM support_threads t
+     LEFT JOIN admin_users assigned_admin ON assigned_admin.id = t.assigned_admin_id
+     LEFT JOIN (
+       SELECT admin_user_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+       FROM support_agent_ratings
+       GROUP BY admin_user_id
+     ) agent_rating ON agent_rating.admin_user_id = t.assigned_admin_id
+     LEFT JOIN support_agent_ratings thread_rating ON thread_rating.thread_id = t.id
      WHERE t.user_id = ? AND t.user_role = ?
      LIMIT 1`,
     [userId, normalizeSupportRole(role)]
@@ -248,11 +285,22 @@ export async function listSupportThreads() {
        t.*,
        assigned_admin.full_name AS assigned_admin_name,
        assigned_admin.email AS assigned_admin_email,
+       agent_rating.average_rating AS assigned_admin_average_rating,
+       agent_rating.rating_count AS assigned_admin_rating_count,
+       thread_rating.rating AS support_rating,
+       thread_rating.feedback AS support_rating_feedback,
+       thread_rating.created_at AS support_rated_at,
        m.message AS latest_message,
        m.attachment_url AS latest_attachment_url,
        m.sender_type AS latest_sender_type
      FROM support_threads t
      LEFT JOIN admin_users assigned_admin ON assigned_admin.id = t.assigned_admin_id
+     LEFT JOIN (
+       SELECT admin_user_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+       FROM support_agent_ratings
+       GROUP BY admin_user_id
+     ) agent_rating ON agent_rating.admin_user_id = t.assigned_admin_id
+     LEFT JOIN support_agent_ratings thread_rating ON thread_rating.thread_id = t.id
      INNER JOIN support_messages m
        ON m.id = (
          SELECT sm.id

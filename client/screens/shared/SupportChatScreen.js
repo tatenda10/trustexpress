@@ -21,6 +21,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { connectRealtime } from '../../realtime';
 import {
   getSupportMessages,
+  rateSupportAgent,
   sendSupportMessage,
   uploadFile,
   resolveUploadedMediaUrl,
@@ -37,7 +38,7 @@ function formatTime(value) {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function MessageBubble({ item, isMine }) {
+function MessageBubble({ item, isMine, agentName }) {
   const bubbleBackgroundColor = isMine ? PRIMARY_BLUE : '#eff6ff';
   const textColor = isMine ? '#fff' : '#1e3a8a';
   const attachmentUri = resolveUploadedMediaUrl(item.attachmentUrl);
@@ -75,6 +76,11 @@ function MessageBubble({ item, isMine }) {
       {!isMine && item?.isAiReply ? (
         <Text className="mt-1 text-[11px] font-semibold" style={{ color: PRIMARY_BLUE }}>Support assistant</Text>
       ) : null}
+      {!isMine && item?.senderType === 'admin' && !item?.isAiReply ? (
+        <Text className="mt-1 text-[11px] font-semibold" style={{ color: PRIMARY_BLUE }}>
+          {agentName || 'Support agent'}
+        </Text>
+      ) : null}
       <Text className="mt-1 text-[11px] text-gray-400">{formatTime(item.createdAt)}</Text>
     </View>
   );
@@ -92,7 +98,11 @@ export default function SupportChatScreen({ navigation, route }) {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
+  const [thread, setThread] = useState(null);
   const [threadId, setThreadId] = useState(null);
+  const [selectedRating, setSelectedRating] = useState(0);
+  const [ratingFeedback, setRatingFeedback] = useState('');
+  const [submittingRating, setSubmittingRating] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const lastIncomingAdminMessageIdRef = useRef(null);
 
@@ -125,6 +135,7 @@ export default function SupportChatScreen({ navigation, route }) {
       const token = await getAuthToken();
       if (!token) throw new Error('Not signed in');
       const data = await getSupportMessages(token);
+      setThread(data?.thread || null);
       setThreadId(data?.thread?.id || null);
       const incomingMessages = Array.isArray(data?.messages) ? data.messages : [];
       const latestAdminMessage = [...incomingMessages]
@@ -236,7 +247,10 @@ export default function SupportChatScreen({ navigation, route }) {
     const token = await getAuthToken();
     if (!token) throw new Error('Not signed in');
     const data = await sendSupportMessage(token, { message, attachmentUrl });
-    if (data?.thread?.id) setThreadId(data.thread.id);
+    if (data?.thread?.id) {
+      setThread(data.thread);
+      setThreadId(data.thread.id);
+    }
     if (data?.messageRecord) {
       setMessages((prev) => [...prev.filter((item) => String(item.id) !== String(data.messageRecord.id)), data.messageRecord]);
     } else {
@@ -354,6 +368,42 @@ export default function SupportChatScreen({ navigation, route }) {
 
   const canSendText = Boolean(String(draft || '').trim()) && !sending;
 
+  const assignedAgentName = thread?.assignedAgent?.fullName
+    || thread?.assignedAgent?.email
+    || 'Support agent';
+  const canRateAgent = Boolean(
+    thread?.status === 'closed'
+    && thread?.assignedAgent
+    && !thread?.supportRating
+  );
+
+  const submitAgentRating = async () => {
+    if (!selectedRating || submittingRating) return;
+    try {
+      setSubmittingRating(true);
+      setError('');
+      const token = await getAuthToken();
+      if (!token) throw new Error('Not signed in');
+      const data = await rateSupportAgent(token, {
+        rating: selectedRating,
+        feedback: ratingFeedback,
+      });
+      setThread((current) => ({
+        ...current,
+        supportRating: data?.rating || {
+          rating: selectedRating,
+          feedback: ratingFeedback || null,
+          ratedAt: new Date().toISOString(),
+        },
+      }));
+      Alert.alert('Thank you', `You rated ${assignedAgentName} ${selectedRating} out of 5.`);
+    } catch (ratingError) {
+      setError(ratingError?.message || 'Could not submit your rating.');
+    } finally {
+      setSubmittingRating(false);
+    }
+  };
+
   const composerPaddingBottom = keyboardOpen ? 10 : Math.max(insets.bottom, 12);
 
   return (
@@ -365,7 +415,9 @@ export default function SupportChatScreen({ navigation, route }) {
         <View className="flex-1">
           <Text className="text-[18px] font-bold text-gray-900">Support chat</Text>
           <Text className="text-sm text-gray-500">
-            {role === 'driver' ? 'Driver support' : 'Passenger support'} · photos OK for recovery
+            {thread?.assignedAgent
+              ? `Your agent: ${assignedAgentName}`
+              : `${role === 'driver' ? 'Driver' : 'Passenger'} support`}
           </Text>
         </View>
       </View>
@@ -383,6 +435,76 @@ export default function SupportChatScreen({ navigation, route }) {
               </View>
             )}
 
+            {thread?.assignedAgent ? (
+              <View className="mx-5 mt-4 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3">
+                <View className="flex-row items-center">
+                  <View className="mr-3 h-10 w-10 items-center justify-center rounded-full bg-blue-600">
+                    <Ionicons name="person" size={19} color="#fff" />
+                  </View>
+                  <View className="flex-1">
+                    <Text className="text-xs font-semibold uppercase tracking-wide text-blue-600">Hey, your agent</Text>
+                    <Text className="mt-0.5 text-[15px] font-semibold text-gray-900">
+                      {assignedAgentName} has joined the chat
+                    </Text>
+                    {thread.assignedAgent.ratingCount > 0 ? (
+                      <Text className="mt-1 text-xs text-gray-500">
+                        ★ {Number(thread.assignedAgent.averageRating || 0).toFixed(1)} · {thread.assignedAgent.ratingCount} rating{thread.assignedAgent.ratingCount === 1 ? '' : 's'}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              </View>
+            ) : null}
+
+            {canRateAgent ? (
+              <View className="mx-5 mt-4 rounded-2xl border border-amber-100 bg-amber-50 px-4 py-4">
+                <Text className="text-base font-bold text-gray-900">Rate your support agent</Text>
+                <Text className="mt-1 text-sm text-gray-600">How was your chat with {assignedAgentName}?</Text>
+                <View className="mt-3 flex-row">
+                  {[1, 2, 3, 4, 5].map((rating) => (
+                    <TouchableOpacity
+                      key={rating}
+                      onPress={() => setSelectedRating(rating)}
+                      className="mr-2 h-10 w-10 items-center justify-center"
+                      accessibilityLabel={`Rate ${rating} out of 5`}
+                    >
+                      <Ionicons
+                        name={rating <= selectedRating ? 'star' : 'star-outline'}
+                        size={30}
+                        color="#f59e0b"
+                      />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <TextInput
+                  className="mt-3 rounded-xl border border-amber-200 bg-white px-3 py-3 text-sm text-gray-900"
+                  placeholder="Add a comment (optional)"
+                  placeholderTextColor="#9ca3af"
+                  value={ratingFeedback}
+                  onChangeText={setRatingFeedback}
+                  maxLength={1000}
+                />
+                <TouchableOpacity
+                  onPress={submitAgentRating}
+                  disabled={!selectedRating || submittingRating}
+                  className="mt-3 items-center rounded-xl py-3"
+                  style={{ backgroundColor: selectedRating && !submittingRating ? PRIMARY_BLUE : '#93c5fd' }}
+                >
+                  {submittingRating ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Text className="font-semibold text-white">Submit rating</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            ) : thread?.supportRating ? (
+              <View className="mx-5 mt-4 rounded-xl bg-green-50 px-4 py-3">
+                <Text className="text-sm font-semibold text-green-700">
+                  You rated {assignedAgentName} {thread.supportRating.rating}/5 ★
+                </Text>
+              </View>
+            ) : null}
+
             <FlatList
               style={{ flex: 1 }}
               inverted={listMessages.length > 0}
@@ -392,6 +514,7 @@ export default function SupportChatScreen({ navigation, route }) {
                 <MessageBubble
                   item={item}
                   isMine={String(item.senderUserId) === String(user?.id) && item.senderType !== 'admin'}
+                  agentName={assignedAgentName}
                 />
               )}
               keyboardShouldPersistTaps="handled"

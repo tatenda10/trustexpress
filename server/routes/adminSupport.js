@@ -256,20 +256,26 @@ router.get('/threads/:threadId/messages', requireAdminAuth, requirePermission('s
 router.get('/agents', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
   try {
     const rows = await query(
-      `SELECT DISTINCT a.id, a.full_name, a.email
+      `SELECT a.id, a.full_name, a.email,
+              AVG(sar.rating) AS average_rating,
+              COUNT(DISTINCT sar.id) AS rating_count
        FROM admin_users a
        LEFT JOIN admin_user_roles aur ON aur.admin_user_id = a.id
        LEFT JOIN roles r ON r.id = aur.role_id
        LEFT JOIN role_permissions rp ON rp.role_id = aur.role_id
        LEFT JOIN permissions p ON p.id = rp.permission_id
+       LEFT JOIN support_agent_ratings sar ON sar.admin_user_id = a.id
        WHERE a.is_active = 1
          AND (a.role = 'super_admin' OR r.slug = 'support_admin')
+       GROUP BY a.id, a.full_name, a.email
        ORDER BY a.full_name ASC, a.email ASC`
     );
     return res.json({ agents: rows.map((row) => ({
       id: Number(row.id),
       fullName: row.full_name || null,
       email: row.email || null,
+      averageRating: row.average_rating === null ? null : Number(row.average_rating),
+      ratingCount: Number(row.rating_count || 0),
     })) });
   } catch (err) {
     console.error('GET /api/admin/support/agents', err);

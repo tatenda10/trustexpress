@@ -525,6 +525,7 @@ export default function SupportInboxPage() {
                       {agents.map((agent) => (
                         <option key={agent.id} value={agent.id}>
                           {agent.fullName || agent.email || `Agent ${agent.id}`}
+                          {agent.ratingCount > 0 ? ` · ★ ${agent.averageRating.toFixed(1)} (${agent.ratingCount})` : ''}
                         </option>
                       ))}
                     </select>
@@ -558,6 +559,17 @@ export default function SupportInboxPage() {
                     ) : null}
                   </div>
                 </div>
+                {selectedThread?.assignedAgent ? (
+                  <div className="mt-2 text-xs text-slate-500">
+                    Assigned to {selectedThread.assignedAgent.fullName || selectedThread.assignedAgent.email}
+                    {selectedThread.assignedAgent.ratingCount > 0
+                      ? ` · ★ ${selectedThread.assignedAgent.averageRating.toFixed(1)} from ${selectedThread.assignedAgent.ratingCount} rating${selectedThread.assignedAgent.ratingCount === 1 ? '' : 's'}`
+                      : ' · No ratings yet'}
+                    {selectedThread.supportRating
+                      ? ` · This chat: ${selectedThread.supportRating.rating}/5`
+                      : ''}
+                  </div>
+                ) : null}
               </div>
 
               {loadingMessages ? (

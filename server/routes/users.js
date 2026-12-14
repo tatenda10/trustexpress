@@ -606,6 +606,46 @@ router.post('/support/messages', requireAuth, async (req, res) => {
   }
 });
 
+router.post('/support/rating', requireAuth, async (req, res) => {
+  try {
+    const rating = Number(req.body?.rating);
+    const feedback = String(req.body?.feedback || '').trim().slice(0, 1000) || null;
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ error: 'rating must be between 1 and 5' });
+    }
+    const user = await getUserById(req.userId);
+    const appUser = toAppUser(user);
+    const thread = await getSupportThreadForUser(req.userId, appUser.role);
+    if (!thread || !thread.assigned_admin_id) {
+      return res.status(409).json({ error: 'No support agent is assigned to this conversation' });
+    }
+    if (String(thread.status || '') !== 'closed') {
+      return res.status(409).json({ error: 'You can rate the support agent after the conversation is closed' });
+    }
+    await query(
+      `INSERT INTO support_agent_ratings (
+         thread_id, admin_user_id, user_id, user_role, rating, feedback
+       ) VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         admin_user_id = VALUES(admin_user_id),
+         rating = VALUES(rating),
+         feedback = VALUES(feedback),
+         updated_at = CURRENT_TIMESTAMP`,
+      [thread.id, thread.assigned_admin_id, req.userId, appUser.role === 'driver' ? 'driver' : 'passenger', rating, feedback]
+    );
+    return res.json({
+      rating: {
+        rating,
+        feedback,
+        ratedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('POST /api/users/support/rating', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.delete('/me', requireAuth, async (req, res) => {
   try {
     const user = await getUserById(req.userId, { skipCache: true });
