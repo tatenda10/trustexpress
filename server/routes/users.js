@@ -12,6 +12,7 @@ import {
   autoCloseInactiveSupportThreads,
   createSupportMessage,
   getOrCreateSupportThreadForUser,
+  getSupportThreadById,
   getSupportThreadForUser,
   listSupportMessages,
   shapeSupportMessage,
@@ -24,6 +25,12 @@ import { getServiceAreaForCoordinateFromDb } from '../lib/service-area.js';
 import { query } from '../db/connection.js';
 
 const router = Router();
+
+function requestsHumanSupport(message) {
+  const text = String(message || '').trim().toLowerCase();
+  if (!text) return false;
+  return /(live|human|real|actual)\s+(agent|person|support)|transfer\s+(me\s+)?to\s+(an?\s+)?(agent|human|person)|speak\s+(to|with)\s+(an?\s+)?(agent|human|person)|talk\s+(to|with)\s+(an?\s+)?(agent|human|person)/i.test(text);
+}
 
 function inferAccountCountryFromPhone(phoneNumber) {
   const digits = String(phoneNumber || '').replace(/\D/g, '');
@@ -536,16 +543,20 @@ router.post('/support/messages', requireAuth, async (req, res) => {
       message,
       attachmentUrl,
     });
+    const currentThread = await getSupportThreadById(thread.id) || thread;
+    const handoffRequested = requestsHumanSupport(message);
+    const humanAssigned = Number(currentThread.assigned_admin_id || 0) > 0;
 
     let aiReplyRecord = null;
     // Skip AI auto-reply for photo/verification submissions — agents should handle recovery docs.
-    if (message && !attachmentUrl) {
+    // Once a human is assigned, or the user asks for one, the AI must leave the conversation.
+    if (message && !attachmentUrl && !handoffRequested && !humanAssigned) {
       try {
         const supportAgentSettings = await getSupportAgentSettings();
         if (supportAgentSettings.enabled) {
           const allMessages = await listSupportMessages(thread.id);
           const aiReply = await generateSupportAgentReply({
-            thread,
+            thread: currentThread,
             messages: allMessages,
             incomingMessage: message,
           });
@@ -584,9 +595,10 @@ router.post('/support/messages', requireAuth, async (req, res) => {
     }
 
     return res.status(201).json({
-      thread: shapeSupportThread(thread),
+      thread: shapeSupportThread(currentThread),
       messageRecord: shapeSupportMessage(created),
       aiReplyRecord,
+      handoffRequested,
     });
   } catch (err) {
     console.error('POST /api/users/support/messages', err);

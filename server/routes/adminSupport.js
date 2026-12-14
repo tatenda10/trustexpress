@@ -330,6 +330,12 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
       return res.status(404).json({ error: 'Support thread not found' });
     }
 
+    if (!threadRow.assigned_admin_id) {
+      await assignSupportThread(threadId, req.admin.id);
+      threadRow.assigned_admin_id = req.admin.id;
+      threadRow.assigned_at = new Date();
+    }
+
     const created = await createSupportMessage({
       threadId,
       senderType: 'admin',
