@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { query } from '../db/connection.js';
 import { requireAdminAuth } from '../middleware/adminAuth.js';
-import { requirePermission } from '../middleware/requirePermission.js';
+import { requireAnyPermission, requirePermission } from '../middleware/requirePermission.js';
+import { hasPermission } from '../lib/admin-rbac.js';
 import { getUserById, toAppUser } from '../lib/users.js';
 import {
   assignSupportThread,
@@ -29,6 +30,25 @@ import {
 import { DEFAULT_SUPPORT_AGENT_SECTIONS } from '../lib/support-agent-training.js';
 
 const router = Router();
+
+function canViewSupportThread(admin, thread) {
+  if (hasPermission(admin, 'support.all.read')) return true;
+  return hasPermission(admin, 'support.assigned.read')
+    && Number(thread?.assigned_admin_id ?? thread?.assignedAdminId) === Number(admin?.id);
+}
+
+function hideSupportRatings(admin, thread) {
+  if (!thread || hasPermission(admin, 'support.ratings.read')) return thread;
+  return {
+    ...thread,
+    supportRating: null,
+    assignedAgent: thread.assignedAgent ? {
+      ...thread.assignedAgent,
+      averageRating: null,
+      ratingCount: 0,
+    } : null,
+  };
+}
 
 function getSupportWhatsAppPhone(thread) {
   if (String(thread?.channel || '') !== 'whatsapp' && !String(thread?.user_id || '').startsWith('whatsapp:')) {
@@ -195,6 +215,13 @@ router.get('/threads', requireAdminAuth, requirePermission('support.read'), asyn
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(50, Math.max(5, Number.parseInt(req.query.pageSize, 10) || 10));
     let threads = await listSupportThreads();
+    if (hasPermission(req.admin, 'support.all.read')) {
+      // Full inbox access; filters below still apply.
+    } else if (hasPermission(req.admin, 'support.assigned.read')) {
+      threads = threads.filter((thread) => Number(thread.assignedAdminId) === Number(req.admin.id));
+    } else {
+      threads = [];
+    }
     if (status === 'open' || status === 'closed') {
       threads = threads.filter((thread) => thread.status === status);
     }
@@ -212,7 +239,8 @@ router.get('/threads', requireAdminAuth, requirePermission('support.read'), asyn
     } else if (assignment === 'unassigned') {
       threads = threads.filter((thread) => !thread.assignedAdminId);
     }
-    const enriched = await Promise.all(threads.map(enrichThread));
+    const enriched = (await Promise.all(threads.map(enrichThread)))
+      .map((thread) => hideSupportRatings(req.admin, thread));
     let filteredThreads = enriched;
 
     if (search) {
@@ -272,9 +300,12 @@ router.get('/threads/:threadId/messages', requireAdminAuth, requirePermission('s
     if (!threadRow) {
       return res.status(404).json({ error: 'Support thread not found' });
     }
+    if (!canViewSupportThread(req.admin, threadRow)) {
+      return res.status(403).json({ error: 'This support ticket is not assigned to you' });
+    }
 
     const [thread, messages] = await Promise.all([
-      enrichThread(threadRow),
+      enrichThread(threadRow).then((thread) => hideSupportRatings(req.admin, thread)),
       listSupportMessages(threadId),
     ]);
 
@@ -288,7 +319,7 @@ router.get('/threads/:threadId/messages', requireAdminAuth, requirePermission('s
   }
 });
 
-router.get('/agents', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+router.get('/agents', requireAdminAuth, requireAnyPermission(['support.assign', 'support.ratings.read']), async (req, res) => {
   try {
     const rows = await query(
       `SELECT a.id, a.full_name, a.email,
@@ -305,12 +336,13 @@ router.get('/agents', requireAdminAuth, requirePermission('support.read'), async
        GROUP BY a.id, a.full_name, a.email
        ORDER BY a.full_name ASC, a.email ASC`
     );
+    const canViewRatings = hasPermission(req.admin, 'support.ratings.read');
     return res.json({ agents: rows.map((row) => ({
       id: Number(row.id),
       fullName: row.full_name || null,
       email: row.email || null,
-      averageRating: row.average_rating === null ? null : Number(row.average_rating),
-      ratingCount: Number(row.rating_count || 0),
+      averageRating: canViewRatings && row.average_rating !== null ? Number(row.average_rating) : null,
+      ratingCount: canViewRatings ? Number(row.rating_count || 0) : 0,
     })) });
   } catch (err) {
     console.error('GET /api/admin/support/agents', err);
@@ -318,7 +350,7 @@ router.get('/agents', requireAdminAuth, requirePermission('support.read'), async
   }
 });
 
-router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermission('support.assign'), async (req, res) => {
   try {
     const threadId = Number(req.params.threadId);
     const requestedAdminId = req.body?.adminUserId;
@@ -346,6 +378,9 @@ router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermissio
     }
     const existing = await getSupportThreadById(threadId);
     if (!existing) return res.status(404).json({ error: 'Support thread not found' });
+    if (!canViewSupportThread(req.admin, existing)) {
+      return res.status(403).json({ error: 'You cannot assign this support ticket' });
+    }
     const updated = await assignSupportThread(threadId, adminUserId);
     if (adminUserId && Number(existing.assigned_admin_id || 0) !== Number(adminUserId)) {
       try {
@@ -354,14 +389,14 @@ router.patch('/threads/:threadId/assignment', requireAdminAuth, requirePermissio
         console.error('Failed to send WhatsApp support assignment', whatsappError);
       }
     }
-    return res.json({ thread: await enrichThread(updated) });
+    return res.json({ thread: hideSupportRatings(req.admin, await enrichThread(updated)) });
   } catch (err) {
     console.error('PATCH /api/admin/support/threads/:threadId/assignment', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('support.reply'), async (req, res) => {
   try {
     const threadId = Number(req.params.threadId);
     const message = String(req.body?.message || '').trim();
@@ -376,6 +411,9 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
     let threadRow = await getSupportThreadById(threadId);
     if (!threadRow) {
       return res.status(404).json({ error: 'Support thread not found' });
+    }
+    if (!canViewSupportThread(req.admin, threadRow)) {
+      return res.status(403).json({ error: 'This support ticket is not assigned to you' });
     }
 
     if (!threadRow.assigned_admin_id) {
@@ -442,7 +480,7 @@ router.post('/threads/:threadId/messages', requireAdminAuth, requirePermission('
   }
 });
 
-router.patch('/threads/:threadId/status', requireAdminAuth, requirePermission('support.read'), async (req, res) => {
+router.patch('/threads/:threadId/status', requireAdminAuth, requirePermission('support.close'), async (req, res) => {
   try {
     const threadId = Number(req.params.threadId);
     const status = String(req.body?.status || '').trim().toLowerCase();
@@ -457,6 +495,9 @@ router.patch('/threads/:threadId/status', requireAdminAuth, requirePermission('s
     if (!threadRow) {
       return res.status(404).json({ error: 'Support thread not found' });
     }
+    if (!canViewSupportThread(req.admin, threadRow)) {
+      return res.status(403).json({ error: 'This support ticket is not assigned to you' });
+    }
 
     const updated = await updateSupportThreadStatus(threadId, status);
     if (status === 'closed' && String(threadRow.status || '') !== 'closed' && !updated?.support_rating) {
@@ -466,7 +507,7 @@ router.patch('/threads/:threadId/status', requireAdminAuth, requirePermission('s
         console.error('Failed to send WhatsApp support rating request', whatsappError);
       }
     }
-    const enriched = await enrichThread(updated);
+    const enriched = hideSupportRatings(req.admin, await enrichThread(updated));
     return res.json({ thread: enriched });
   } catch (err) {
     console.error('PATCH /api/admin/support/threads/:threadId/status', err);
@@ -484,6 +525,9 @@ router.delete('/threads/:threadId', requireAdminAuth, requirePermission('support
     const threadRow = await getSupportThreadById(threadId);
     if (!threadRow) {
       return res.status(404).json({ error: 'Support thread not found' });
+    }
+    if (!canViewSupportThread(req.admin, threadRow)) {
+      return res.status(403).json({ error: 'This support ticket is not assigned to you' });
     }
 
     await deleteSupportThread(threadId);

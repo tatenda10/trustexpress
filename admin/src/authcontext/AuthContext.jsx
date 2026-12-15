@@ -87,7 +87,7 @@ export function AuthProvider({ children }) {
         const isAdminRequest = requestUrl.includes('/api/admin/')
         const isAuthLoginRequest = requestUrl.includes('/api/admin/auth/login')
 
-        if ((status === 401 || status === 403) && isAdminRequest && !isAuthLoginRequest) {
+        if (status === 401 && isAdminRequest && !isAuthLoginRequest) {
           clearSession()
         }
 

@@ -104,7 +104,7 @@ router.patch('/:roleId', requireAdminAuth, requirePermission('admin.roles.manage
     const roleId = Number(req.params.roleId);
     if (!roleId) return res.status(400).json({ error: 'Invalid role id' });
 
-    const roleRows = await query('SELECT id, is_system FROM roles WHERE id = ? LIMIT 1', [roleId]);
+    const roleRows = await query('SELECT id, slug, is_system FROM roles WHERE id = ? LIMIT 1', [roleId]);
     const role = roleRows[0];
     if (!role) return res.status(404).json({ error: 'Role not found' });
 
@@ -117,7 +117,10 @@ router.patch('/:roleId', requireAdminAuth, requirePermission('admin.roles.manage
     }
 
     if (Array.isArray(permissionKeys)) {
-      const keys = [...new Set(permissionKeys.map((k) => String(k).trim()).filter(Boolean))];
+      const requestedKeys = [...new Set(permissionKeys.map((k) => String(k).trim()).filter(Boolean))];
+      const keys = role.slug === 'support_admin'
+        ? requestedKeys.filter((key) => key.startsWith('support.'))
+        : requestedKeys;
       await query('DELETE FROM role_permissions WHERE role_id = ?', [roleId]);
 
       if (keys.length > 0) {

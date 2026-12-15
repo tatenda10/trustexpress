@@ -49,12 +49,9 @@ export async function getAdminAccessContext(adminUserId, fallbackRole = 'admin')
 
     const roles = Array.from(roleMap.values());
     const isSuper = roles.some((r) => r.slug === 'super_admin') || fallbackRole === 'super_admin';
-    const isSupportAgent = roles.some((r) => r.slug === 'support_admin');
     const permissions = isSuper
       ? PERMISSION_CATALOG.map((item) => item.key)
-      : isSupportAgent
-        ? [...DEFAULT_ROLE_MAPPINGS.support_admin]
-        : unique(permissionKeys);
+      : unique(permissionKeys);
 
     return { roles, permissions };
   } catch {

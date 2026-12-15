@@ -35,7 +35,14 @@ function getInitials(thread) {
 
 export default function SupportInboxPage() {
   const { token, can, admin } = useAuth()
-  const canManageSupport = admin?.role === 'super_admin' || can('support.manage')
+  const isSuperAdmin = admin?.role === 'super_admin'
+  const canManageSupport = isSuperAdmin || can('support.manage')
+  const canViewAllTickets = isSuperAdmin || can('support.all.read')
+  const canReply = isSuperAdmin || can('support.reply')
+  const canAssign = isSuperAdmin || can('support.assign')
+  const canClose = isSuperAdmin || can('support.close')
+  const canViewRatings = isSuperAdmin || can('support.ratings.read')
+  const canViewUserAccount = isSuperAdmin || can('drivers.read') || can('passengers.read')
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token])
   const [threads, setThreads] = useState([])
   const [pagination, setPagination] = useState({ total: 0, page: 1, pageSize: 10, totalPages: 1 })
@@ -131,6 +138,10 @@ export default function SupportInboxPage() {
   }
 
   const loadAgents = async () => {
+    if (!canAssign) {
+      setAgents([])
+      return
+    }
     try {
       const { data } = await axios.get(`${BASE_URL}/api/admin/support/agents`, { headers })
       setAgents(Array.isArray(data?.agents) ? data.agents : [])
@@ -168,6 +179,12 @@ export default function SupportInboxPage() {
     loadAgents()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, statusFilter, messageFilter, assignmentFilter, appliedSearch, pagination.page, pagination.pageSize])
+
+  useEffect(() => {
+    if (!canViewAllTickets && assignmentFilter !== 'mine') {
+      setAssignmentFilter('mine')
+    }
+  }, [canViewAllTickets, assignmentFilter])
 
   useEffect(() => {
     if (!selectedThreadId) return
@@ -383,15 +400,21 @@ export default function SupportInboxPage() {
                 <option value="waiting_admin">Waiting on admin</option>
                 <option value="replied">Admin replied</option>
               </select>
-              <select
-                value={assignmentFilter}
-                onChange={(event) => onFilterChange(setAssignmentFilter, event.target.value)}
-                className="h-10 border border-slate-300 bg-white px-2 text-xs"
-              >
-                <option value="all">All assignments</option>
-                <option value="mine">Assigned to me</option>
-                <option value="unassigned">Unassigned</option>
-              </select>
+              {canViewAllTickets ? (
+                <select
+                  value={assignmentFilter}
+                  onChange={(event) => onFilterChange(setAssignmentFilter, event.target.value)}
+                  className="h-10 border border-slate-300 bg-white px-2 text-xs"
+                >
+                  <option value="all">All assignments</option>
+                  <option value="mine">Assigned to me</option>
+                  <option value="unassigned">Unassigned</option>
+                </select>
+              ) : (
+                <div className="flex h-10 items-center border border-slate-300 bg-slate-50 px-3 text-xs text-slate-600">
+                  Assigned to me
+                </div>
+              )}
               </div>
             </div>
           </div>
@@ -505,7 +528,7 @@ export default function SupportInboxPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {selectedThread?.user?.id ? (
+                    {selectedThread?.user?.id && canViewUserAccount ? (
                       <Link
                         to={selectedThread.user.role === 'driver'
                           ? `/dashboard/drivers/${encodeURIComponent(selectedThread.user.id)}`
@@ -515,21 +538,23 @@ export default function SupportInboxPage() {
                         View account
                       </Link>
                     ) : null}
-                    <select
-                      value={selectedThread?.assignedAdminId || ''}
-                      onChange={(event) => assignThread(event.target.value)}
-                      disabled={updatingThread}
-                      className="h-9 border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:opacity-50"
-                    >
-                      <option value="">Unassigned</option>
-                      {agents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.fullName || agent.email || `Agent ${agent.id}`}
-                          {agent.ratingCount > 0 ? ` · ★ ${agent.averageRating.toFixed(1)} (${agent.ratingCount})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                    {!selectedThread?.assignedAdminId && admin?.id ? (
+                    {canAssign ? (
+                      <select
+                        value={selectedThread?.assignedAdminId || ''}
+                        onChange={(event) => assignThread(event.target.value)}
+                        disabled={updatingThread}
+                        className="h-9 border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:opacity-50"
+                      >
+                        <option value="">Unassigned</option>
+                        {agents.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.fullName || agent.email || `Agent ${agent.id}`}
+                            {canViewRatings && agent.ratingCount > 0 ? ` · ★ ${agent.averageRating.toFixed(1)} (${agent.ratingCount})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    {canAssign && !selectedThread?.assignedAdminId && admin?.id ? (
                       <button
                         type="button"
                         onClick={() => assignThread(admin.id)}
@@ -539,14 +564,16 @@ export default function SupportInboxPage() {
                         Assign to me
                       </button>
                     ) : null}
-                    <button
-                      type="button"
-                      onClick={() => updateThreadStatus(selectedThread?.status === 'closed' ? 'open' : 'closed')}
-                      disabled={updatingThread}
-                      className="border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                    >
-                      {selectedThread?.status === 'closed' ? 'Reopen Issue' : 'Mark Issue Closed'}
-                    </button>
+                    {canClose ? (
+                      <button
+                        type="button"
+                        onClick={() => updateThreadStatus(selectedThread?.status === 'closed' ? 'open' : 'closed')}
+                        disabled={updatingThread}
+                        className="border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        {selectedThread?.status === 'closed' ? 'Reopen Issue' : 'Mark Issue Closed'}
+                      </button>
+                    ) : null}
                     {canManageSupport ? (
                       <button
                         type="button"
@@ -562,10 +589,10 @@ export default function SupportInboxPage() {
                 {selectedThread?.assignedAgent ? (
                   <div className="mt-2 text-xs text-slate-500">
                     Assigned to {selectedThread.assignedAgent.fullName || selectedThread.assignedAgent.email}
-                    {selectedThread.assignedAgent.ratingCount > 0
+                    {canViewRatings && selectedThread.assignedAgent.ratingCount > 0
                       ? ` · ★ ${selectedThread.assignedAgent.averageRating.toFixed(1)} from ${selectedThread.assignedAgent.ratingCount} rating${selectedThread.assignedAgent.ratingCount === 1 ? '' : 's'}`
-                      : ' · No ratings yet'}
-                    {selectedThread.supportRating
+                      : canViewRatings ? ' · No ratings yet' : ''}
+                    {canViewRatings && selectedThread.supportRating
                       ? ` · This chat: ${selectedThread.supportRating.rating}/5`
                       : ''}
                   </div>
@@ -615,6 +642,9 @@ export default function SupportInboxPage() {
                   </div>
 
                   <div className="border-t border-[#d9dbd4] bg-[#f0f2f5] px-4 py-4">
+                    {!canReply ? (
+                      <p className="text-xs text-slate-500">You have read-only access to this support conversation.</p>
+                    ) : (
                     <div className="flex gap-3">
                       <textarea
                         value={draft}
@@ -635,7 +665,8 @@ export default function SupportInboxPage() {
                         {sending ? 'Sending...' : 'Send'}
                       </button>
                     </div>
-                    {selectedThread?.status === 'closed' ? (
+                    )}
+                    {canReply && selectedThread?.status === 'closed' ? (
                       <p className="mt-2 text-xs text-slate-500">This issue is closed. Reopen it to send a new reply.</p>
                     ) : null}
                   </div>

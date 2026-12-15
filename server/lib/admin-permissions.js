@@ -25,7 +25,13 @@ export const PERMISSION_CATALOG = [
 
   { key: 'reports.read', module: 'reports', name: 'Read Reports' },
 
-  { key: 'support.read', module: 'support', name: 'Read Support' },
+  { key: 'support.read', module: 'support', name: 'Open Support Inbox' },
+  { key: 'support.assigned.read', module: 'support', name: 'View Assigned Tickets' },
+  { key: 'support.all.read', module: 'support', name: 'View All Tickets' },
+  { key: 'support.reply', module: 'support', name: 'Reply to Tickets' },
+  { key: 'support.assign', module: 'support', name: 'Assign Support Agents' },
+  { key: 'support.close', module: 'support', name: 'Close and Reopen Tickets' },
+  { key: 'support.ratings.read', module: 'support', name: 'View Agent Ratings' },
   { key: 'support.manage', module: 'support', name: 'Manage Support' },
 
   { key: 'account_restrictions.read', module: 'account_restrictions', name: 'Read Account Restrictions' },
@@ -81,6 +87,10 @@ export const DEFAULT_ROLE_MAPPINGS = {
   // support API itself, so they do not need access to the wider admin modules.
   support_admin: [
     'support.read',
+    'support.assigned.read',
+    'support.reply',
+    'support.close',
+    'support.ratings.read',
   ],
 
   finance_admin: [
