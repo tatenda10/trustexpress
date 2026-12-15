@@ -77,12 +77,10 @@ export const DEFAULT_ROLE_MAPPINGS = {
     'notifications.manage',
   ],
 
-  // Support team: tickets + read-only user/ride context. No overview/revenue, admin users, pricing, wallet config, or AI settings.
+  // Support agents work only from the support inbox. User context is returned by the
+  // support API itself, so they do not need access to the wider admin modules.
   support_admin: [
     'support.read',
-    'ride_ops.read',
-    'drivers.read',
-    'passengers.read',
   ],
 
   finance_admin: [

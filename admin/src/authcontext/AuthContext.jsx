@@ -48,7 +48,6 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!token || !admin) return
-    if (permissions.length > 0) return
 
     const refresh = async () => {
       setLoadingPermissions(true)

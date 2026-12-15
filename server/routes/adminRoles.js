@@ -6,6 +6,16 @@ import { hashPassword } from '../lib/admin-password.js';
 
 const router = Router();
 
+async function normalizeExclusiveRoleIds(roleIds) {
+  const uniqueRoleIds = Array.from(new Set(roleIds.map((id) => Number(id)).filter(Boolean)));
+  if (!uniqueRoleIds.length) return [];
+  const [supportRole] = await query("SELECT id FROM roles WHERE slug = 'support_admin' LIMIT 1");
+  if (supportRole && uniqueRoleIds.includes(Number(supportRole.id))) {
+    return [Number(supportRole.id)];
+  }
+  return uniqueRoleIds;
+}
+
 router.get('/permissions', requireAdminAuth, requirePermission('admin.roles.read'), async (req, res) => {
   try {
     const rows = await query('SELECT id, `key`, module, name, description FROM permissions ORDER BY module, `key`');
@@ -200,7 +210,8 @@ router.post('/admin-users', requireAdminAuth, requirePermission('admin.users.man
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const requestedRole = String(req.body?.role || 'admin').trim();
-    const roleIds = Array.isArray(req.body?.roleIds) ? req.body.roleIds.map((id) => Number(id)).filter(Boolean) : [];
+    const requestedRoleIds = Array.isArray(req.body?.roleIds) ? req.body.roleIds : [];
+    const roleIds = await normalizeExclusiveRoleIds(requestedRoleIds);
 
     if (!fullName || !email || !password) {
       return res.status(400).json({ error: 'fullName, email and password are required' });
@@ -252,7 +263,8 @@ router.post('/admin-users', requireAdminAuth, requirePermission('admin.users.man
 router.post('/assign', requireAdminAuth, requirePermission('admin.users.manage'), async (req, res) => {
   try {
     const adminUserId = Number(req.body?.adminUserId);
-    const roleIds = Array.isArray(req.body?.roleIds) ? req.body.roleIds.map((id) => Number(id)).filter(Boolean) : [];
+    const requestedRoleIds = Array.isArray(req.body?.roleIds) ? req.body.roleIds : [];
+    const roleIds = await normalizeExclusiveRoleIds(requestedRoleIds);
 
     if (!adminUserId) {
       return res.status(400).json({ error: 'adminUserId is required' });

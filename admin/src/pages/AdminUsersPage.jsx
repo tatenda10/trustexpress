@@ -184,8 +184,17 @@ export default function AdminUsersPage() {
   const onChangeAssignedRoles = (adminUserId, roleId) => {
     setSelectedRolesByAdmin((prev) => {
       const current = new Set(prev[adminUserId] || [])
-      if (current.has(roleId)) current.delete(roleId)
-      else current.add(roleId)
+      const selectedRole = roles.find((role) => Number(role.id) === Number(roleId))
+      const supportRole = roles.find((role) => role.slug === 'support_admin')
+      if (current.has(roleId)) {
+        current.delete(roleId)
+      } else if (selectedRole?.slug === 'support_admin') {
+        current.clear()
+        current.add(roleId)
+      } else {
+        if (supportRole) current.delete(supportRole.id)
+        current.add(roleId)
+      }
       return { ...prev, [adminUserId]: [...current] }
     })
   }
@@ -217,7 +226,13 @@ export default function AdminUsersPage() {
   }
 
   const toggleNewAdminRole = (roleId) => {
-    setNewAdminRoleIds((prev) => (prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId]))
+    setNewAdminRoleIds((prev) => {
+      if (prev.includes(roleId)) return prev.filter((id) => id !== roleId)
+      const selectedRole = roles.find((role) => Number(role.id) === Number(roleId))
+      if (selectedRole?.slug === 'support_admin') return [roleId]
+      const supportRole = roles.find((role) => role.slug === 'support_admin')
+      return [...prev.filter((id) => Number(id) !== Number(supportRole?.id)), roleId]
+    })
   }
 
   const createAdminUser = async (event) => {
