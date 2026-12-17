@@ -23,6 +23,14 @@ import { sendExpoPushNotifications } from '../lib/push.js';
 import { normalizeLookupIdentifier } from '../lib/phone-number.js';
 import { getServiceAreaForCoordinateFromDb } from '../lib/service-area.js';
 import { query } from '../db/connection.js';
+import {
+  buildTawkWidgetHtml,
+  createTawkSessionToken,
+  getTawkConfig,
+  getTawkWebhookEventDetails,
+  verifyTawkSessionToken,
+  verifyTawkWebhookSignature,
+} from '../lib/tawk-support.js';
 
 const router = Router();
 
@@ -488,6 +496,75 @@ router.post('/push-token', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('POST /api/users/push-token', err);
     return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/support/tawk/session', requireAuth, async (req, res) => {
+  try {
+    const config = getTawkConfig();
+    if (!config.enabled) return res.json({ enabled: false });
+
+    const user = await getUserById(req.userId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const session = createTawkSessionToken({ userId: req.userId });
+    const configuredOrigin = String(process.env.PUBLIC_API_BASE_URL || '').trim().replace(/\/$/, '');
+    const forwardedProtocol = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+    const requestOrigin = `${forwardedProtocol || req.protocol}://${req.get('host')}`;
+    const origin = configuredOrigin || requestOrigin;
+
+    return res.json({
+      enabled: true,
+      url: `${origin}/api/users/support/tawk/widget?session=${encodeURIComponent(session)}`,
+    });
+  } catch (err) {
+    console.error('GET /api/users/support/tawk/session', err);
+    return res.status(500).json({ error: 'Could not open support chat' });
+  }
+});
+
+router.get('/support/tawk/widget', async (req, res) => {
+  try {
+    const session = verifyTawkSessionToken(req.query?.session);
+    if (!session) return res.status(401).type('text/plain').send('This support session has expired. Please return to the app and try again.');
+
+    const user = await getUserById(session.userId);
+    if (!user) return res.status(404).type('text/plain').send('This support account could not be found.');
+    const appUser = toAppUser(user);
+    const html = buildTawkWidgetHtml({
+      userId: session.userId,
+      role: appUser.role,
+      name: [appUser.first_name, appUser.last_name].filter(Boolean).join(' ').trim(),
+      email: appUser.email,
+      phone: appUser.phone_number,
+    });
+    if (!html) return res.status(503).type('text/plain').send('Support chat is not configured.');
+    res.set('Cache-Control', 'no-store, max-age=0');
+    res.set('Referrer-Policy', 'no-referrer');
+    return res.status(200).type('html').send(html);
+  } catch (err) {
+    console.error('GET /api/users/support/tawk/widget', err);
+    return res.status(500).type('text/plain').send('Support chat could not be opened.');
+  }
+});
+
+router.post('/support/tawk/webhook', async (req, res) => {
+  try {
+    const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+    if (!verifyTawkWebhookSignature(rawBody, req.get('x-tawk-signature'))) {
+      return res.status(401).json({ error: 'Invalid webhook signature' });
+    }
+
+    const details = getTawkWebhookEventDetails(req.body || {}, rawBody);
+    await query(
+      `INSERT IGNORE INTO tawk_support_events
+        (event_key, event_type, chat_id, user_id, payload_json)
+       VALUES (?, ?, ?, ?, ?)`,
+      [details.eventKey, details.eventType, details.chatId, details.userId, rawBody.toString('utf8')]
+    );
+    return res.status(202).json({ ok: true });
+  } catch (err) {
+    console.error('POST /api/users/support/tawk/webhook', err);
+    return res.status(500).json({ error: 'Could not process support webhook' });
   }
 });
 

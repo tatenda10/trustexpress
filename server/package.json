@@ -81,6 +81,7 @@
     "db:migrate:passenger-last-location": "node scripts/run-migration.js sql/migrations/101_add_passenger_last_location.sql",
     "db:migrate:driver-live-tracking": "node scripts/run-migration.js sql/migrations/102_add_driver_live_tracking.sql",
     "db:migrate:market-commission-promotions": "node scripts/run-migration.js sql/migrations/103_add_market_commission_promotions.sql",
+    "db:migrate:tawk-support": "node scripts/run-migration.js sql/migrations/108_add_tawk_support_events.sql",
     "users:import-clerk": "node scripts/import-clerk-users.js",
     "db:verify:captain-rewards": "node scripts/verify-captain-rewards-db.js",
     "db:migrate:vehicle-catalog": "node scripts/run-migration.js sql/migrations/041_add_vehicle_make_model_catalog.sql",

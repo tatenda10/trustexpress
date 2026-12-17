@@ -54,7 +54,13 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json());
+app.use(express.json({
+  verify: (req, res, buffer) => {
+    if (String(req.originalUrl || '').split('?')[0].endsWith('/users/support/tawk/webhook')) {
+      req.rawBody = Buffer.from(buffer);
+    }
+  },
+}));
 const uploadsStaticRoot = path.join(__dirname, 'uploads');
 app.use('/uploads', express.static(uploadsStaticRoot));
 // When the file is missing, express.static calls next() and the global JSON 404 hid the real issue.

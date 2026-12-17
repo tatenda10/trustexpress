@@ -13,7 +13,7 @@ import DriverActivityStack from './DriverActivityStack';
 import DriverActivityScreen from './DriverActivityScreen';
 // import DriverDiscountReimbursementsScreen from './DriverDiscountReimbursementsScreen';
 import DriverCaptainRewardsScreen from './DriverCaptainRewardsScreen';
-import SupportChatScreen from '../shared/SupportChatScreen';
+import TawkSupportScreen from '../shared/TawkSupportScreen';
 import LegalDocumentScreen from '../shared/LegalDocumentScreen';
 import DriverDocumentationPage from './DriverDocumentationPage';
 import DriverCarRegistrationPage from './DriverCarRegistrationPage';
@@ -66,7 +66,7 @@ export default function DriverAccountStack({ route, registrationCountryCode }) {
       <Stack.Screen name="DriverCaptainRewards" component={DriverCaptainRewardsScreen} />
       <Stack.Screen
         name="DriverSupportChat"
-        component={SupportChatScreen}
+        component={TawkSupportScreen}
         initialParams={{ role: 'driver' }}
       />
       <Stack.Screen

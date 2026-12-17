@@ -739,6 +739,10 @@ export async function getSupportThread(token) {
   return apiFetch('/api/users/support/thread', {}, token);
 }
 
+export async function getTawkSupportSession(token) {
+  return apiFetch('/api/users/support/tawk/session', {}, token);
+}
+
 export async function getSupportMessages(token) {
   return apiFetch('/api/users/support/messages', {}, token);
 }

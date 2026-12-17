@@ -7,7 +7,7 @@ import PassengerReviewsScreen from './PassengerReviewsScreen';
 import PassengerReferralsScreen from './PassengerReferralsScreen';
 import PassengerIdentityVerificationScreen from './PassengerIdentityVerificationScreen';
 import PassengerSmileCashScreen from './PassengerSmileCashScreen';
-import SupportChatScreen from '../shared/SupportChatScreen';
+import TawkSupportScreen from '../shared/TawkSupportScreen';
 import LegalDocumentScreen from '../shared/LegalDocumentScreen';
 
 const Stack = createNativeStackNavigator();
@@ -22,7 +22,7 @@ export default function PassengerAccountStack() {
       <Stack.Screen name="PassengerSmileCash" component={PassengerSmileCashScreen} />
       <Stack.Screen name="PassengerReviews" component={PassengerReviewsScreen} />
       <Stack.Screen name="PassengerReferrals" component={PassengerReferralsScreen} />
-      <Stack.Screen name="PassengerSupportChat" component={SupportChatScreen} initialParams={{ role: 'passenger' }} />
+      <Stack.Screen name="PassengerSupportChat" component={TawkSupportScreen} initialParams={{ role: 'passenger' }} />
       <Stack.Screen name="PassengerLegalDocument" component={LegalDocumentScreen} />
     </Stack.Navigator>
   );
