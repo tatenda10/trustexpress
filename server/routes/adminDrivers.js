@@ -750,6 +750,112 @@ router.get('/online', requireAdminAuth, requirePermission('drivers.read'), async
   }
 });
 
+router.get('/inactive', requireAdminAuth, requirePermission('drivers.read'), async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(Number(req.query?.days) || 30, 3650));
+    const page = Math.max(1, Number(req.query?.page) || 1);
+    const pageSize = Math.max(10, Math.min(Number(req.query?.pageSize) || 50, 200));
+    const offset = (page - 1) * pageSize;
+    const search = String(req.query?.search || '').trim();
+    const countryCode = String(req.query?.countryCode || 'ALL').trim().toUpperCase();
+    const params = [];
+    const where = [
+      `u.role = 'driver'`,
+      `(u.last_sign_in_at IS NULL OR u.last_sign_in_at < CURRENT_TIMESTAMP - INTERVAL ${days} DAY)`,
+    ];
+
+    if (['ZW', 'ZA'].includes(countryCode)) {
+      where.push(`COALESCE(di.registration_country_code, 'ZW') = ?`);
+      params.push(countryCode);
+    }
+
+    if (search) {
+      where.push(`(
+        u.clerk_user_id LIKE ?
+        OR u.email LIKE ?
+        OR u.phone_number LIKE ?
+        OR CONCAT_WS(' ', u.first_name, u.last_name) LIKE ?
+      )`);
+      const like = `%${search}%`;
+      params.push(like, like, like, like);
+    }
+
+    const joins = `
+      LEFT JOIN driver_identity di ON di.driver_user_id = u.clerk_user_id
+      LEFT JOIN driver_vehicle dv ON dv.driver_user_id = u.clerk_user_id`;
+    const whereSql = `WHERE ${where.join(' AND ')}`;
+
+    const [rows, countRows] = await Promise.all([
+      query(
+        `SELECT
+           u.clerk_user_id AS driver_id,
+           u.first_name,
+           u.last_name,
+           u.email,
+           u.phone_number,
+           u.created_at,
+           u.last_sign_in_at,
+           COALESCE(di.registration_country_code, 'ZW') AS registration_country_code,
+           COALESCE(di.profile_status, 'not_submitted') AS profile_status,
+           COALESCE(dv.vehicle_status, 'not_submitted') AS vehicle_status,
+           CASE
+             WHEN u.last_sign_in_at IS NULL THEN NULL
+             ELSE TIMESTAMPDIFF(DAY, u.last_sign_in_at, CURRENT_TIMESTAMP)
+           END AS inactive_days
+         FROM users u
+         ${joins}
+         ${whereSql}
+         ORDER BY u.last_sign_in_at IS NULL DESC, u.last_sign_in_at ASC, u.created_at ASC
+         LIMIT ${pageSize} OFFSET ${offset}`,
+        params
+      ),
+      query(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(u.last_sign_in_at IS NULL) AS never_logged_in,
+           SUM(u.last_sign_in_at IS NOT NULL) AS previously_logged_in,
+           SUM(COALESCE(di.profile_status, 'not_submitted') = 'approved') AS approved
+         FROM users u
+         ${joins}
+         ${whereSql}`,
+        params
+      ),
+    ]);
+
+    const summary = countRows[0] || {};
+    const total = Number(summary.total || 0);
+    return res.json({
+      drivers: rows.map((row) => ({
+        id: row.driver_id,
+        firstName: row.first_name || null,
+        lastName: row.last_name || null,
+        fullName: [row.first_name, row.last_name].filter(Boolean).join(' ').trim() || null,
+        email: row.email || null,
+        phoneNumber: row.phone_number || null,
+        registrationCountryCode: row.registration_country_code || 'ZW',
+        profileStatus: row.profile_status || 'not_submitted',
+        vehicleStatus: row.vehicle_status || 'not_submitted',
+        joinedAt: row.created_at || null,
+        lastSignInAt: row.last_sign_in_at || null,
+        inactiveDays: row.inactive_days === null ? null : Number(row.inactive_days),
+      })),
+      summary: {
+        total,
+        neverLoggedIn: Number(summary.never_logged_in || 0),
+        previouslyLoggedIn: Number(summary.previously_logged_in || 0),
+        approved: Number(summary.approved || 0),
+      },
+      days,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+  } catch (err) {
+    console.error('GET /api/admin/drivers/inactive', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/:driverId', requireAdminAuth, requirePermission('drivers.read'), async (req, res) => {
   try {
     const clerkClient = getUserStore();

@@ -16,6 +16,7 @@ import LiveMapPage from './pages/LiveMapRealtimePage'
 import DemandHeatMapPage from './pages/DemandHeatMapPage'
 import DriversPage from './pages/DriversPage'
 import DriverDetailsPage from './pages/DriverDetailsPage'
+import InactiveDriversPage from './pages/InactiveDriversPage'
 import PassengersPage from './pages/PassengersPage'
 import PassengerDetailsPage from './pages/PassengerDetailsPage'
 import PassengerReferralsPage from './pages/PassengerReferralsPage'
@@ -168,6 +169,10 @@ function AppRoutes() {
         <Route
           path="drivers/sa"
           element={<PermissionRoute permission="drivers.read"><DriversPage countryCode="ZA" /></PermissionRoute>}
+        />
+        <Route
+          path="drivers-inactive"
+          element={<PermissionRoute permission="drivers.read"><InactiveDriversPage /></PermissionRoute>}
         />
         <Route
           path="drivers/:driverId"

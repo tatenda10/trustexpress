@@ -25,6 +25,7 @@ const navSections = [
     items: [
       { id: 'zw-drivers', label: 'Zimbabwe Drivers', icon: UsersIcon, to: '/dashboard/drivers/zim', permission: 'drivers.read' },
       { id: 'sa-drivers', label: 'South Africa Drivers', icon: UsersIcon, to: '/dashboard/drivers/sa', permission: 'drivers.read' },
+      { id: 'inactive-drivers', label: 'Inactive Drivers', icon: UsersIcon, to: '/dashboard/drivers-inactive', permission: 'drivers.read' },
       { id: 'zw-passengers', label: 'Zimbabwe Passengers', icon: UsersIcon, to: '/dashboard/passengers/zim', permission: 'passengers.read' },
       { id: 'sa-passengers', label: 'South Africa Passengers', icon: UsersIcon, to: '/dashboard/passengers/sa', permission: 'passengers.read' },
       { id: 'passenger-referrals', label: 'Passenger Referrals', icon: UsersIcon, to: '/dashboard/passenger-referrals', permission: 'passengers.read' },
