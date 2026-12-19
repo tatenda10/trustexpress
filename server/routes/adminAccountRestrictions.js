@@ -10,6 +10,7 @@ import {
   listUserRestrictionAudit,
   listUserRestrictions,
 } from '../lib/account-restrictions.js';
+import { revokeAllUserSessions } from '../lib/auth/tokens.js';
 
 const router = Router();
 
@@ -42,6 +43,36 @@ function normalizeExpiry(body = {}) {
     throw error;
   }
   return expiry;
+}
+
+async function enforceRestrictionImmediately(restriction) {
+  const scope = String(restriction?.scope || '').trim().toLowerCase();
+  const userId = String(restriction?.userId || '').trim();
+  if (!userId) return;
+
+  const [user] = await query(
+    `SELECT role
+     FROM users
+     WHERE clerk_user_id = ?
+     LIMIT 1`,
+    [userId]
+  );
+  const role = String(user?.role || restriction?.userRole || '').trim().toLowerCase();
+
+  if (scope === 'all' || scope === 'login') {
+    await revokeAllUserSessions(userId, { reason: 'admin_account_restriction' });
+  }
+
+  if (role === 'driver' && (scope === 'all' || scope === 'go_online')) {
+    await query(
+      `UPDATE driver_availability
+       SET is_online = 0,
+           last_seen_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE driver_user_id = ?`,
+      [userId]
+    );
+  }
 }
 
 router.get('/', requireAdminAuth, requirePermission('account_restrictions.read'), async (req, res) => {
@@ -164,7 +195,14 @@ router.post('/', requireAdminAuth, requirePermission('account_restrictions.manag
       expiresAt,
       adminUserId: req.admin?.id || null,
     });
-    return res.status(201).json({ restriction });
+    await enforceRestrictionImmediately(restriction);
+    return res.status(201).json({
+      restriction,
+      enforcement: {
+        sessionsRevoked: ['all', 'login'].includes(restriction.scope),
+        driverTakenOffline: restriction.userRole === 'driver' && ['all', 'go_online'].includes(restriction.scope),
+      },
+    });
   } catch (err) {
     console.error('POST /api/admin/account-restrictions', err);
     return res.status(err?.status || 500).json({ error: err?.message || 'Server error' });

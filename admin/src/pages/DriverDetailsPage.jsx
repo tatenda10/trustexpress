@@ -13,6 +13,12 @@ const MAX_ADMIN_DOCUMENT_FILE_MB = MAX_ADMIN_DOCUMENT_FILE_BYTES / 1024 / 1024
 const ADMIN_IMAGE_COMPRESS_THRESHOLD_BYTES = 900 * 1024
 const ADMIN_IMAGE_COMPRESS_TARGET_BYTES = 700 * 1024
 const ADMIN_IMAGE_MAX_DIMENSION = 1400
+const DRIVER_DEACTIVATION_REASONS = [
+  'Negative wallet balance for more than 10 days.',
+  'Inactive account for 90 days.',
+  'Submitted wrong documents or information.',
+  'Other',
+]
 
 function formatBytes(bytes) {
   const value = Number(bytes || 0)
@@ -207,6 +213,10 @@ export default function DriverDetailsPage() {
   const [manualDocsSubmitting, setManualDocsSubmitting] = useState(false)
   const [manualDocsMessage, setManualDocsMessage] = useState('')
   const [manualDocsFormKey, setManualDocsFormKey] = useState(0)
+  const [accountActionSaving, setAccountActionSaving] = useState(false)
+  const [accountActionMessage, setAccountActionMessage] = useState('')
+  const [deactivationReasonOption, setDeactivationReasonOption] = useState('')
+  const [customDeactivationReason, setCustomDeactivationReason] = useState('')
 
   const loadDriver = async () => {
     setLoading(true)
@@ -250,6 +260,64 @@ export default function DriverDetailsPage() {
       displayUrl: resolveMediaUrl(url),
     }))
   }, [driver])
+
+  const deactivateDriver = async () => {
+    const reason = deactivationReasonOption === 'Other'
+      ? customDeactivationReason.trim()
+      : deactivationReasonOption.trim()
+    if (!reason) {
+      setWarning('Choose or enter a deactivation reason.')
+      return
+    }
+
+    setAccountActionSaving(true)
+    setWarning('')
+    setAccountActionMessage('')
+    try {
+      await axios.post(
+        `${BASE_URL}/api/admin/account-restrictions`,
+        {
+          userId: driver.id,
+          userRole: 'driver',
+          scope: 'all',
+          duration: 'permanent',
+          reason,
+        },
+        { headers: { Authorization: `Bearer ${token}` } },
+      )
+      setAccountActionMessage('Driver deactivated, signed out, and taken offline.')
+      setDeactivationReasonOption('')
+      setCustomDeactivationReason('')
+      await loadDriver()
+    } catch (err) {
+      setWarning(err?.response?.data?.error || err?.message || 'Could not deactivate driver.')
+    } finally {
+      setAccountActionSaving(false)
+    }
+  }
+
+  const reactivateDriver = async () => {
+    const restrictions = (Array.isArray(driver?.activeRestrictions) ? driver.activeRestrictions : [])
+      .filter((restriction) => restriction.scope === 'all')
+    if (!restrictions.length) return
+
+    setAccountActionSaving(true)
+    setWarning('')
+    setAccountActionMessage('')
+    try {
+      await Promise.all(restrictions.map((restriction) => axios.patch(
+        `${BASE_URL}/api/admin/account-restrictions/${restriction.id}/lift`,
+        { reason: 'Driver account reactivated by admin.' },
+        { headers: { Authorization: `Bearer ${token}` } },
+      )))
+      setAccountActionMessage('Driver reactivated. They may sign in and go online again.')
+      await loadDriver()
+    } catch (err) {
+      setWarning(err?.response?.data?.error || err?.message || 'Could not reactivate driver.')
+    } finally {
+      setAccountActionSaving(false)
+    }
+  }
   const carPhotoUrls = useMemo(
     () => carPhotoEntries.map((item) => item.displayUrl).filter(Boolean),
     [carPhotoEntries]
@@ -463,6 +531,8 @@ export default function DriverDetailsPage() {
     : 'None yet'
 
   const activeRestrictions = Array.isArray(driver.activeRestrictions) ? driver.activeRestrictions : []
+  const isDriverDeactivated = activeRestrictions.some((restriction) => restriction.scope === 'all')
+  const canManageAccountRestrictions = can('account_restrictions.manage')
   const baseAccountStatus = driver.accountStatus || 'active'
   const accountStatusLabel = baseAccountStatus === 'active' && activeRestrictions.length
     ? `restricted (${activeRestrictions.map((restriction) => restriction.scopeLabel || restriction.scope).join(', ')})`
@@ -549,9 +619,71 @@ export default function DriverDetailsPage() {
       {warning ? (
         <p className="border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">{warning}</p>
       ) : null}
+      {accountActionMessage ? (
+        <p className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{accountActionMessage}</p>
+      ) : null}
 
       {activeTab === 'profile' ? (
         <section className="grid gap-3 border border-slate-300 bg-white p-4 md:grid-cols-2">
+          {canManageAccountRestrictions ? (
+            <div className="md:col-span-2 border border-slate-200 bg-slate-50 p-4">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                <div className="max-w-2xl">
+                  <h2 className="text-sm font-semibold text-slate-900">Driver account access</h2>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Deactivation signs the driver out immediately, takes them offline, blocks future login, and prevents them from going online.
+                  </p>
+                </div>
+                {isDriverDeactivated ? (
+                  <button
+                    type="button"
+                    disabled={accountActionSaving}
+                    onClick={reactivateDriver}
+                    className="h-10 rounded-md bg-emerald-600 px-5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {accountActionSaving ? 'Reactivating...' : 'Reactivate driver'}
+                  </button>
+                ) : null}
+              </div>
+
+              {!isDriverDeactivated ? (
+                <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(260px,1fr)_minmax(260px,1fr)_auto] lg:items-end">
+                  <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Deactivation reason
+                    <select
+                      value={deactivationReasonOption}
+                      onChange={(event) => setDeactivationReasonOption(event.target.value)}
+                      className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-xs normal-case tracking-normal text-slate-800 outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Choose a reason</option>
+                      {DRIVER_DEACTIVATION_REASONS.map((reason) => (
+                        <option key={reason} value={reason}>{reason}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {deactivationReasonOption === 'Other' ? (
+                    <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Custom reason
+                      <input
+                        value={customDeactivationReason}
+                        onChange={(event) => setCustomDeactivationReason(event.target.value)}
+                        placeholder="Explain why this account is being deactivated"
+                        className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-xs normal-case tracking-normal text-slate-800 outline-none focus:border-indigo-500"
+                      />
+                    </label>
+                  ) : <div />}
+                  <button
+                    type="button"
+                    disabled={accountActionSaving || !deactivationReasonOption}
+                    onClick={deactivateDriver}
+                    className="h-10 rounded-md bg-rose-600 px-5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {accountActionSaving ? 'Deactivating...' : 'Deactivate driver'}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <Field label="Driver ID" value={driver.id} />
           <Field label="First Name" value={driver.firstName || '-'} />
           <Field label="Last Name" value={driver.lastName || '-'} />
