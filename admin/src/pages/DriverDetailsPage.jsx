@@ -279,13 +279,13 @@ export default function DriverDetailsPage() {
         {
           userId: driver.id,
           userRole: 'driver',
-          scope: 'all',
+          scope: 'go_online',
           duration: 'permanent',
           reason,
         },
         { headers: { Authorization: `Bearer ${token}` } },
       )
-      setAccountActionMessage('Driver deactivated, signed out, and taken offline.')
+      setAccountActionMessage('Driver deactivated and taken offline. They can still sign in, but cannot go online.')
       setDeactivationReasonOption('')
       setCustomDeactivationReason('')
       await loadDriver()
@@ -298,7 +298,7 @@ export default function DriverDetailsPage() {
 
   const reactivateDriver = async () => {
     const restrictions = (Array.isArray(driver?.activeRestrictions) ? driver.activeRestrictions : [])
-      .filter((restriction) => restriction.scope === 'all')
+      .filter((restriction) => restriction.scope === 'go_online')
     if (!restrictions.length) return
 
     setAccountActionSaving(true)
@@ -310,7 +310,7 @@ export default function DriverDetailsPage() {
         { reason: 'Driver account reactivated by admin.' },
         { headers: { Authorization: `Bearer ${token}` } },
       )))
-      setAccountActionMessage('Driver reactivated. They may sign in and go online again.')
+      setAccountActionMessage('Driver reactivated. They may go online again.')
       await loadDriver()
     } catch (err) {
       setWarning(err?.response?.data?.error || err?.message || 'Could not reactivate driver.')
@@ -531,7 +531,7 @@ export default function DriverDetailsPage() {
     : 'None yet'
 
   const activeRestrictions = Array.isArray(driver.activeRestrictions) ? driver.activeRestrictions : []
-  const isDriverDeactivated = activeRestrictions.some((restriction) => restriction.scope === 'all')
+  const isDriverDeactivated = activeRestrictions.some((restriction) => restriction.scope === 'go_online')
   const canManageAccountRestrictions = can('account_restrictions.manage')
   const baseAccountStatus = driver.accountStatus || 'active'
   const accountStatusLabel = baseAccountStatus === 'active' && activeRestrictions.length
@@ -631,7 +631,7 @@ export default function DriverDetailsPage() {
                 <div className="max-w-2xl">
                   <h2 className="text-sm font-semibold text-slate-900">Driver account access</h2>
                   <p className="mt-1 text-xs text-slate-600">
-                    Deactivation signs the driver out immediately, takes them offline, blocks future login, and prevents them from going online.
+                    Deactivation takes the driver offline and prevents them from going online. They can still sign in and access their account.
                   </p>
                 </div>
                 {isDriverDeactivated ? (
