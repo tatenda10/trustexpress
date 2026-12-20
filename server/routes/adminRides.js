@@ -39,6 +39,7 @@ import {
 
 const router = Router();
 const LIVE_MAP_PLACE_RADIUS_KM = 8;
+const DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM = 8;
 const ADMIN_CANCELLABLE_STATUSES = ['requested', 'driver_found', 'driver_assigned', 'driver_arrived', 'in_progress'];
 const DEMAND_HEATMAP_WINDOWS = new Map([
   ['1h', 1],
@@ -1298,6 +1299,12 @@ router.get('/:rideId', requireAdminAuth, requirePermission('ride_ops.read'), asy
          rr.online_at_offer,
          rr.recently_active_at_offer,
          rr.last_seen_at_offer,
+         rr.driver_lat_at_offer,
+         rr.driver_lng_at_offer,
+         rr.straight_line_distance_km,
+         rr.road_distance_km,
+         rr.road_duration_minutes,
+         rr.road_distance_source,
          rr.created_at,
          rr.updated_at,
          da.driver_name,
@@ -1404,12 +1411,25 @@ router.get('/:rideId', requireAdminAuth, requirePermission('ride_ops.read'), asy
           && ['requested', 'driver_found'].includes(String(row.status || '').trim().toLowerCase())
           && !row.driver_user_id,
         driverRequestStats: {
+          roadAuditRadiusKm: DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM,
           presenceSnapshotAvailable: driverResponses.some((responseRow) => responseRow.recently_active_at_offer !== null),
+          distanceSnapshotAvailable: driverResponses.some((responseRow) => responseRow.driver_lat_at_offer !== null),
           offeredCount: driverResponses.length,
           onlineAtOfferCount: driverResponses.filter((responseRow) => responseRow.online_at_offer === null || Boolean(responseRow.online_at_offer)).length,
           recentlyActiveAtOfferCount: driverResponses.filter((responseRow) => Boolean(responseRow.recently_active_at_offer)).length,
           openedCount: driverResponses.filter((responseRow) => Boolean(responseRow.opened_at)).length,
           acceptedCount: driverResponses.filter((responseRow) => Boolean(responseRow.accepted_at)).length,
+          withinRoadRadiusCount: driverResponses.filter((responseRow) => (
+            responseRow.road_distance_source === 'osm'
+            && responseRow.road_distance_km !== null
+            && Number(responseRow.road_distance_km) <= DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM
+          )).length,
+          withinRoadRadiusDidNotAcceptCount: driverResponses.filter((responseRow) => (
+            responseRow.road_distance_source === 'osm'
+            && responseRow.road_distance_km !== null
+            && Number(responseRow.road_distance_km) <= DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM
+            && !responseRow.accepted_at
+          )).length,
         },
         acceptedDrivers: (driverResponses || [])
           .map((responseRow) => ({
@@ -1452,6 +1472,16 @@ router.get('/:rideId', requireAdminAuth, requirePermission('ride_ops.read'), asy
           onlineAtOffer: responseRow.online_at_offer === null ? null : Boolean(responseRow.online_at_offer),
           recentlyActiveAtOffer: responseRow.recently_active_at_offer === null ? null : Boolean(responseRow.recently_active_at_offer),
           lastSeenAtOffer: responseRow.last_seen_at_offer || null,
+          driverLatAtOffer: responseRow.driver_lat_at_offer === null ? null : Number(responseRow.driver_lat_at_offer),
+          driverLngAtOffer: responseRow.driver_lng_at_offer === null ? null : Number(responseRow.driver_lng_at_offer),
+          straightLineDistanceKm: responseRow.straight_line_distance_km === null ? null : Number(responseRow.straight_line_distance_km),
+          roadDistanceKm: responseRow.road_distance_km === null ? null : Number(responseRow.road_distance_km),
+          roadDurationMinutes: responseRow.road_duration_minutes === null ? null : Number(responseRow.road_duration_minutes),
+          roadDistanceSource: responseRow.road_distance_source || null,
+          withinRoadRadius: responseRow.road_distance_source === 'osm'
+            && responseRow.road_distance_km !== null
+            && Number(responseRow.road_distance_km) <= DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM,
+          didNotAccept: !responseRow.accepted_at,
           respondedAt: responseRow.responded_at || null,
           selectedAt: responseRow.selected_at || null,
           createdAt: responseRow.created_at || null,

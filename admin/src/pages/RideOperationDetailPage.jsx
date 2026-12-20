@@ -170,6 +170,10 @@ export default function RideOperationDetailPage() {
       : [])
   const isAdminDispatch = Boolean(ride?.isAdminDispatch || ride?.bookingSource === 'admin_dispatch')
   const canAssignAcceptedDriver = Boolean(ride?.canAssignAcceptedDriver)
+  const roadAuditRadiusKm = Number(ride?.driverRequestStats?.roadAuditRadiusKm || 8)
+  const nearbyNonAcceptingDrivers = Array.isArray(ride?.driverResponses)
+    ? ride.driverResponses.filter((item) => item.withinRoadRadius && item.didNotAccept)
+    : []
 
   const refreshRideDetails = async () => {
     const { data } = await axios.get(`${BASE_URL}/api/admin/rides/${rideId}`, {
@@ -916,13 +920,14 @@ export default function RideOperationDetailPage() {
                 <p className="text-[11px] uppercase tracking-wide text-slate-500">Driver Request Timeline</p>
                 <span className="text-xs font-semibold text-slate-600">{Array.isArray(ride.driverResponses) ? ride.driverResponses.length : 0}</span>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-5">
+              <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-6">
                 {[
                   ['Offered', ride.driverRequestStats?.offeredCount || 0],
                   ['Online', ride.driverRequestStats?.onlineAtOfferCount || 0],
                   ['App active', ride.driverRequestStats?.presenceSnapshotAvailable ? (ride.driverRequestStats?.recentlyActiveAtOfferCount || 0) : '—'],
                   ['Opened', ride.driverRequestStats?.openedCount || 0],
                   ['Accepted', ride.driverRequestStats?.acceptedCount || 0],
+                  [`Within ${roadAuditRadiusKm} km, no accept`, ride.driverRequestStats?.withinRoadRadiusDidNotAcceptCount || 0],
                 ].map(([label, value]) => (
                   <div key={label} className="border border-slate-200 bg-white px-3 py-2">
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
@@ -930,6 +935,20 @@ export default function RideOperationDetailPage() {
                   </div>
                 ))}
               </div>
+              {nearbyNonAcceptingDrivers.length ? (
+                <div className="mt-3 border border-amber-200 bg-amber-50 px-3 py-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+                    Within {roadAuditRadiusKm} km by road and did not accept
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {nearbyNonAcceptingDrivers.map((item) => (
+                      <span key={`nearby-${item.id}`} className="rounded-full bg-white px-3 py-1 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
+                        {item.driverName || 'Driver'} · {Number(item.roadDistanceKm).toFixed(1)} km
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               {Array.isArray(ride.driverResponses) && ride.driverResponses.length ? (
                 <div className="mt-3 space-y-3">
                   {ride.driverResponses.map((item) => (
@@ -948,6 +967,18 @@ export default function RideOperationDetailPage() {
                         <p className="text-xs text-slate-500">Opened: {formatDateTime(item.openedAt || item.viewedAt)}</p>
                         <p className="text-xs text-slate-500">App active at offer: {item.recentlyActiveAtOffer === null ? 'Not recorded' : item.recentlyActiveAtOffer ? 'Yes' : 'No'}</p>
                         <p className="text-xs text-slate-500">Last seen at offer: {formatDateTime(item.lastSeenAtOffer)}</p>
+                        <p className="text-xs text-slate-500">
+                          Road distance at offer: {item.roadDistanceSource === 'osm' && item.roadDistanceKm !== null
+                            ? `${Number(item.roadDistanceKm).toFixed(1)} km (${item.roadDurationMinutes || '—'} min)`
+                            : item.roadDistanceSource === 'fallback'
+                              ? 'Road service unavailable'
+                              : item.straightLineDistanceKm !== null && Number(item.straightLineDistanceKm) > roadAuditRadiusKm
+                                ? `Outside audit radius · ${Number(item.straightLineDistanceKm).toFixed(1)} km direct`
+                              : item.straightLineDistanceKm !== null
+                                ? `Pending road check · ${Number(item.straightLineDistanceKm).toFixed(1)} km direct`
+                                : 'Not recorded'}
+                        </p>
+                        <p className="text-xs text-slate-500">Within {roadAuditRadiusKm} km by road: {item.withinRoadRadius ? 'Yes' : 'No'}</p>
                         <p className="text-xs text-slate-500">Responded: {formatDateTime(item.respondedAt)}</p>
                         <p className="text-xs text-slate-500">Selected: {formatDateTime(item.selectedAt)}</p>
                         <p className="text-xs text-slate-500">Last change: {formatDateTime(item.updatedAt || item.createdAt)}</p>

@@ -519,7 +519,7 @@ export async function createDispatchRide({
     profileImageUrl: null,
   }));
 
-  await createPendingDriverOffers(rideRequestId, nearbyDrivers);
+  await createPendingDriverOffers(rideRequestId, nearbyDrivers, { pickupPoint: quote.pickupPoint });
 
   nearbyDrivers.forEach((driver) => {
     emitRideRequestToDriver(driver.id, {

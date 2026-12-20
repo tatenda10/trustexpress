@@ -199,6 +199,8 @@ async function notifyDriverTrackingStale({ driverUserId, rideRequestId, location
   }
 }
 const MAX_DRIVER_OFFERS = 500;
+const DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM = 8;
+const DRIVER_OFFER_AUDIT_ROUTE_CONCURRENCY = 6;
 /** Drivers whose app polled or sent location within this window count as "app open". */
 const DRIVER_ACTIVE_SEEN_SECONDS = 180;
 /** While nobody has accepted, offer the ride to drivers who come online or move into range later. */
@@ -700,15 +702,72 @@ export async function loadEligibleDriversForRide({
   return eligibleDrivers;
 }
 
-export async function createPendingDriverOffers(rideRequestId, drivers) {
+async function enrichDriverOfferRoadDistances(rideRequestId, pickupPoint, drivers) {
+  const normalizedPickup = toMapCoordinate(pickupPoint?.latitude, pickupPoint?.longitude);
+  if (!rideRequestId || !normalizedPickup || !Array.isArray(drivers) || !drivers.length) return;
+
+  const routeCandidates = drivers.filter((driver) => (
+    driver?.coordinate
+    && Number.isFinite(Number(driver?.driverDistanceKm))
+    && Number(driver.driverDistanceKm) <= DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM
+  ));
+
+  for (let index = 0; index < routeCandidates.length; index += DRIVER_OFFER_AUDIT_ROUTE_CONCURRENCY) {
+    const batch = routeCandidates.slice(index, index + DRIVER_OFFER_AUDIT_ROUTE_CONCURRENCY);
+    await Promise.allSettled(batch.map(async (driver) => {
+      try {
+        const route = await fetchCachedDirections({
+          origin: driver.coordinate,
+          destination: normalizedPickup,
+          includeTraffic: false,
+          cacheTtlSeconds: 300,
+        });
+        const roadDistanceKm = Number(route?.distanceKm);
+        const roadDurationMinutes = Number(route?.durationMinutes);
+        await query(
+          `UPDATE ride_request_driver_responses
+           SET road_distance_km = ?,
+               road_duration_minutes = ?,
+               road_distance_source = ?
+           WHERE ride_request_id = ? AND driver_user_id = ?`,
+          [
+            Number.isFinite(roadDistanceKm) ? roadDistanceKm : null,
+            Number.isFinite(roadDurationMinutes) ? Math.max(1, Math.round(roadDurationMinutes)) : null,
+            route?.fallback === true ? 'fallback' : 'osm',
+            rideRequestId,
+            driver.id,
+          ]
+        );
+      } catch (error) {
+        console.warn('[rides.offerAudit] road distance failed', {
+          rideRequestId,
+          driverUserId: driver.id,
+          message: error?.message || String(error),
+        });
+      }
+    }));
+  }
+
+  console.log('[rides.offerAudit] road distances captured', {
+    rideRequestId,
+    offeredCount: drivers.length,
+    routedCount: routeCandidates.length,
+    auditRadiusKm: DRIVER_OFFER_AUDIT_ROAD_RADIUS_KM,
+  });
+}
+
+export async function createPendingDriverOffers(rideRequestId, drivers, { pickupPoint = null } = {}) {
   if (!rideRequestId || !Array.isArray(drivers) || !drivers.length) return;
 
-  const placeholders = drivers.map(() => '(?, ?, \'pending\', CURRENT_TIMESTAMP, 1, ?, ?)').join(', ');
+  const placeholders = drivers.map(() => '(?, ?, \'pending\', CURRENT_TIMESTAMP, 1, ?, ?, ?, ?, ?)').join(', ');
   const params = drivers.flatMap((driver) => [
     rideRequestId,
     driver.id,
     driver.recentlyActive ? 1 : 0,
     driver.lastSeenAt || null,
+    driver.coordinate?.latitude ?? null,
+    driver.coordinate?.longitude ?? null,
+    Number.isFinite(Number(driver.driverDistanceKm)) ? Number(driver.driverDistanceKm) : null,
   ]);
   await query(
     `INSERT INTO ride_request_driver_responses (
@@ -718,16 +777,36 @@ export async function createPendingDriverOffers(rideRequestId, drivers) {
        responded_at,
        online_at_offer,
        recently_active_at_offer,
-       last_seen_at_offer
+       last_seen_at_offer,
+       driver_lat_at_offer,
+       driver_lng_at_offer,
+       straight_line_distance_km
      ) VALUES ${placeholders}
      ON DUPLICATE KEY UPDATE
        status = VALUES(status),
        responded_at = VALUES(responded_at),
        online_at_offer = VALUES(online_at_offer),
        recently_active_at_offer = VALUES(recently_active_at_offer),
-       last_seen_at_offer = VALUES(last_seen_at_offer)`,
+       last_seen_at_offer = VALUES(last_seen_at_offer),
+       driver_lat_at_offer = VALUES(driver_lat_at_offer),
+       driver_lng_at_offer = VALUES(driver_lng_at_offer),
+       straight_line_distance_km = VALUES(straight_line_distance_km),
+       road_distance_km = NULL,
+       road_duration_minutes = NULL,
+       road_distance_source = NULL`,
     params
   );
+
+  if (pickupPoint) {
+    setImmediate(() => {
+      enrichDriverOfferRoadDistances(rideRequestId, pickupPoint, drivers).catch((error) => {
+        console.error('[rides.offerAudit] enrichment failed', {
+          rideRequestId,
+          message: error?.message || String(error),
+        });
+      });
+    });
+  }
 }
 
 function buildDriverRideRequestNotificationBody({ pickupLabel, dropoffLabel, intermediateStops = [], passengerCount } = {}) {
@@ -1404,7 +1483,7 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       nearbyDriverIds: nearbyDrivers.map((driver) => driver.id),
     });
 
-    await createPendingDriverOffers(rideRequestId, nearbyDrivers);
+    await createPendingDriverOffers(rideRequestId, nearbyDrivers, { pickupPoint });
 
     const requestedAt = new Date().toISOString();
     const driverEmitStartedAt = new Date().toISOString();
@@ -3355,7 +3434,7 @@ async function expandOfferForRide(ride) {
   );
   if (!stillOpen) return;
 
-  await createPendingDriverOffers(rideRequestId, nextDrivers);
+  await createPendingDriverOffers(rideRequestId, nextDrivers, { pickupPoint });
 
   const pickupLabel = String(ride.pickup_label || '').trim();
   const dropoffLabel = String(ride.dropoff_label || '').trim();
