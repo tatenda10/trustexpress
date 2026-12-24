@@ -271,7 +271,7 @@ async function requirePassenger(req, res) {
   return user;
 }
 
-export async function loadPassengerTier(selectedTierKey, countryCode = null) {
+export async function loadPassengerTier(selectedTierKey, countryCode = null, pickupPoint = null) {
   const normalizedTierKey = String(selectedTierKey || '').trim().toLowerCase();
   const rows = await query(
     `SELECT
@@ -306,7 +306,7 @@ export async function loadPassengerTier(selectedTierKey, countryCode = null) {
     minimum_fare: Number(row.minimum_fare || 0),
     country_code: row.country_code || 'ZW',
     currency_code: row.currency_code || (row.country_code === 'ZA' ? 'ZAR' : 'USD'),
-  });
+  }, new Date(), pickupPoint);
 }
 
 export function calculateTierFare(tier, distanceKm) {
@@ -1258,7 +1258,7 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       [req.userId]
     );
     const passengerCountryCode = passengerMarket?.registration_country_code === 'ZA' ? 'ZA' : 'ZW';
-    const tier = await loadPassengerTier(selectedTier?.tierKey, passengerCountryCode);
+    const tier = await loadPassengerTier(selectedTier?.tierKey, passengerCountryCode, { latitude: pickupLat, longitude: pickupLng });
 
     if (!pickupLabel || !dropoffLabel || !tier) {
       return res.status(400).json({ error: 'pickup, drop-off, and pricing configuration are required' });
@@ -1342,6 +1342,13 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       });
     }
     const authoritativeAmount = calculateTierFare(tier, authoritativeDistanceKm);
+    if (tier.surge_name === 'Rainy weather (automatic)'
+      && Number(selectedTier?.surgeMultiplier || 1) < Number(tier.surge_multiplier)) {
+      return res.status(422).json({
+        error: 'Rain pricing has changed. Go back and choose your ride again to review the updated fare.',
+        code: 'RAIN_PRICE_CHANGED',
+      });
+    }
     const validatedDiscount = discountCode
       ? await validateDiscountForRide({
           passengerUserId: req.userId,

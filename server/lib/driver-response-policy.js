@@ -144,6 +144,34 @@ export async function evaluateDriverResponsePolicy(driverUserId) {
   }
 }
 
+export async function getDriverResponseSummary(driverUserId) {
+  const settings = await getDriverResponsePolicySettings();
+  const [row] = await query(
+    `SELECT
+       SUM(CASE WHEN accepted_at IS NOT NULL THEN 1 ELSE 0 END) AS accepted_count,
+       SUM(CASE WHEN opened_at IS NOT NULL AND accepted_at IS NULL AND status IN ('declined', 'expired') THEN 1 ELSE 0 END) AS missed_count,
+       SUM(CASE WHEN opened_at IS NOT NULL AND accepted_at IS NULL AND status IN ('declined', 'expired')
+         AND id > (SELECT COALESCE(MAX(triggering_response_id), 0) FROM driver_response_policy_actions WHERE driver_user_id = ?) THEN 1 ELSE 0 END) AS policy_missed_count
+     FROM ride_request_driver_responses
+     WHERE driver_user_id = ?
+       AND COALESCE(responded_at, updated_at, created_at) >= CURRENT_TIMESTAMP - INTERVAL ${settings.windowHours} HOUR`,
+    [driverUserId, driverUserId]
+  );
+  const accepted = Number(row?.accepted_count || 0);
+  const missed = Number(row?.missed_count || 0);
+  const policyMissed = Number(row?.policy_missed_count || 0);
+  const restrictions = await listActiveRestrictions(driverUserId, settings.restrictionScope);
+  const restricted = restrictions.length > 0;
+  return {
+    accepted, missed, policyMissed, restricted,
+    acceptanceRate: accepted + missed ? Math.round(100 * accepted / (accepted + missed)) : null,
+    windowHours: settings.windowHours,
+    missedThreshold: settings.missedThreshold,
+    policyEnabled: settings.isEnabled,
+    suspensionRisk: settings.isEnabled && !restricted && policyMissed > 0 && policyMissed >= settings.missedThreshold - 2,
+  };
+}
+
 export async function listDriverResponsePerformance({ windowHours } = {}) {
   const settings = await getDriverResponsePolicySettings();
   const safeWindowHours = clampInteger(windowHours, settings.windowHours, 1, 720);

@@ -1505,7 +1505,7 @@ export default function PassengerHomeScreen({ navigation, route }) {
                             await new Promise((resolve) => setTimeout(resolve, 450));
                           }
                           if (!token) throw new Error('We are still finishing your sign-in. Please wait a moment and try again.');
-                          const data = await getPassengerRideOptions(token);
+                          const data = await getPassengerRideOptions(token, pickupCoordinate);
                           const nextTiers = Array.isArray(data?.tiers) ? data.tiers : [];
                           setTiers(nextTiers);
                           setSelectedTierKey(nextTiers[0]?.tierKey || '');

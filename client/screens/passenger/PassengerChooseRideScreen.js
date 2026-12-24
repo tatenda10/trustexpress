@@ -173,7 +173,7 @@ export default function PassengerChooseRideScreen({ navigation, route }) {
           await new Promise((resolve) => setTimeout(resolve, 450));
         }
         if (!token) throw new Error('We are still finishing your sign-in. Please wait a moment and try again.');
-        const data = await getPassengerRideOptions(token);
+        const data = await getPassengerRideOptions(token, pickupCoordinate);
         if (!active) return;
         const nextTiers = Array.isArray(data?.tiers) ? data.tiers : [];
         setTiers(nextTiers);

@@ -162,7 +162,7 @@ router.get('/', requireAdminAuth, requirePermission('pricing.read'), async (req,
 
 router.put('/surge-settings', requireAdminAuth, requirePermission('pricing.manage'), async (req, res) => {
   try {
-    const allowedModes = new Set(['peak', 'night', 'rain']);
+    const allowedModes = new Set(['peak', 'night', 'rain', 'auto_rain']);
     const requestedMode = String(req.body?.manualMode || '').trim().toLowerCase();
     const manualMode = allowedModes.has(requestedMode) ? requestedMode : null;
     const peakMultiplier = Number(req.body?.peakMultiplier);

@@ -429,6 +429,10 @@ export async function declineDriverRideRequest(token, rideRequestId) {
   }, token);
 }
 
+export async function getDriverPerformance(token) {
+  return apiFetch('/api/drivers/performance', {}, token);
+}
+
 export async function getDriverRideHistory(token, options = {}) {
   const params = new URLSearchParams();
   if (options.page) params.set('page', String(options.page));
@@ -547,8 +551,13 @@ export async function acceptDriverRideRequest(token, rideRequestId) {
   }, token);
 }
 
-export async function getPassengerRideOptions(token) {
-  return apiFetch('/api/passengers/ride-options', {}, token);
+export async function getPassengerRideOptions(token, pickupPoint) {
+  const params = new URLSearchParams();
+  if (Number.isFinite(pickupPoint?.latitude) && Number.isFinite(pickupPoint?.longitude)) {
+    params.set('latitude', String(pickupPoint.latitude));
+    params.set('longitude', String(pickupPoint.longitude));
+  }
+  return apiFetch(`/api/passengers/ride-options?${params}`, {}, token);
 }
 
 export async function submitPassengerIdentity(token, payload) {

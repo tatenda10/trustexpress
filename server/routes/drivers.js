@@ -65,7 +65,7 @@ import {
   notifyWhatsAppDriverOffer,
   notifyWhatsAppRideCompleted,
 } from '../lib/whatsapp/ride-notifications.js';
-import { evaluateDriverResponsePolicy } from '../lib/driver-response-policy.js';
+import { evaluateDriverResponsePolicy, getDriverResponseSummary } from '../lib/driver-response-policy.js';
 import { holdDriverCancellationCommission } from '../lib/driver-cancellation-reserve.js';
 import { processDriverLocation } from '../lib/driver-live-tracking.js';
 
@@ -2539,6 +2539,31 @@ router.put('/income/goal', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('PUT /api/drivers/income/goal', err);
     return res.status(err?.status || 500).json({ error: err?.message || 'Server error' });
+  }
+});
+
+router.get('/performance', requireAuth, async (req, res) => {
+  try {
+    const user = await requireDriver(req, res);
+    if (!user) return;
+    const [response, rewards, rides] = await Promise.all([
+      getDriverResponseSummary(req.userId),
+      buildCaptainStatusForDriver(req.userId),
+      query(`SELECT SUM(status = 'completed') AS completed,
+                    SUM(status = 'cancelled' AND cancelled_by = 'driver') AS driver_cancelled
+             FROM ride_requests WHERE driver_user_id = ?
+             AND requested_at >= CURRENT_TIMESTAMP - INTERVAL 30 DAY`, [req.userId]),
+    ]);
+    const completed = Number(rides[0]?.completed || 0);
+    const cancelled = Number(rides[0]?.driver_cancelled || 0);
+    return res.json({
+      ...response,
+      driverScore: completed + cancelled ? Math.round(100 * completed / (completed + cancelled)) : null,
+      rewardsActive: Boolean(rewards?.enabled && rewards?.eligible),
+    });
+  } catch (err) {
+    console.error('GET /api/drivers/performance', err);
+    return res.status(500).json({ error: 'Could not load driver performance' });
   }
 });
 

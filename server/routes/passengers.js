@@ -62,7 +62,8 @@ router.get('/ride-options', requireAuth, async (req, res) => {
       return res.json({ tiers: [], countryCode, currencyCode: countryCode === 'ZA' ? 'ZAR' : 'USD' });
     }
 
-    const surgeMap = await getActiveSurgeMap(rows.map((row) => row.tier_key));
+    const pickupPoint = { latitude: Number(req.query.latitude ?? NaN), longitude: Number(req.query.longitude ?? NaN) };
+    const surgeMap = await getActiveSurgeMap(rows.map((row) => row.tier_key), new Date(), pickupPoint);
 
     return res.json({
       countryCode,

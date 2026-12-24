@@ -436,6 +436,18 @@ export default function PricingZonesPage() {
           })}
         </div>
 
+        <div className="mt-4 rounded border border-slate-200 p-3">
+          <h3 className="text-sm font-semibold">Automatic rain pricing</h3>
+          <p className="mt-1 text-xs text-slate-500">
+            {dynamicPricing.weatherConfigured ? 'Weather service configured. With no manual mode selected, rain is logged without changing fares.' : 'Configure OPENWEATHER_API_KEY on the server first.'}
+          </p>
+          <button type="button"
+            disabled={!canManage || savingControls || !dynamicPricing.weatherConfigured}
+            onClick={() => saveDynamicPricing({ manualMode: dynamicPricing.manualMode === 'auto_rain' ? null : 'auto_rain', isEnabled: true }, 'Rain detection settings saved')}
+            className="mt-3 rounded bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:bg-slate-300">
+            {dynamicPricing.manualMode === 'auto_rain' ? 'Switch to observation only' : 'Enable automatic rain pricing'}
+          </button>
+        </div>
         <div className="mt-4 flex flex-col gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-slate-500">
             Manual modes apply to all ride options. Scheduled rules still run, and the highest applicable multiplier wins.

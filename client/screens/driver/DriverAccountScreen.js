@@ -484,7 +484,7 @@ const DriverAccountScreen = ({ navigation, route }) => {
     },
     {
       key: 'reviews',
-      title: 'Reviews',
+      title: 'Driver performance',
       subtitle: ratingCount > 0 ? `${ratingCount} review${ratingCount === 1 ? '' : 's'}` : 'No reviews yet',
       icon: 'star-outline',
       onPress: () => navigation.navigate('DriverReviews'),

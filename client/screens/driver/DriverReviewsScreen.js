@@ -11,7 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../auth/AuthProvider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getDriverRideHistory } from '../../api';
+import { getDriverRideHistory, getDriverPerformance } from '../../api';
 
 const LAST_REVIEWS_FOR_AVERAGE = 31;
 const TIPS = [
@@ -80,6 +80,7 @@ export default function DriverReviewsScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [reviews, setReviews] = useState([]);
+  const [performance, setPerformance] = useState(null);
   const [showTips, setShowTips] = useState(false);
 
   useEffect(() => {
@@ -94,6 +95,7 @@ export default function DriverReviewsScreen({ navigation }) {
 
       const token = await getTokenRef.current();
       if (!token) throw new Error('Not signed in');
+      getDriverPerformance(token).then(setPerformance).catch(() => setPerformance(null));
 
       const collected = [];
       let page = 1;
@@ -172,7 +174,7 @@ export default function DriverReviewsScreen({ navigation }) {
         >
           <Ionicons name="chevron-back" size={24} color="#111827" />
         </TouchableOpacity>
-        <Text className="text-[17px] font-semibold text-gray-900">Rating and feedback</Text>
+        <Text className="text-[17px] font-semibold text-gray-900">Driver performance</Text>
         <View className="h-10 w-10" />
       </View>
 
@@ -192,6 +194,33 @@ export default function DriverReviewsScreen({ navigation }) {
             </View>
           ) : null}
 
+          <View className="mx-4 mb-4 rounded-3xl bg-white p-4">
+            {performance ? (
+              <>
+                <Text className="mb-3 self-center rounded-full bg-gray-100 px-4 py-2 font-semibold text-gray-800">
+                  {performance.rewardsActive ? 'Active rewards' : 'Inactive rewards'}
+                </Text>
+                {performance.restricted || performance.suspensionRisk ? (
+                  <View className="mb-3 rounded-2xl bg-amber-100 p-4">
+                    <Text className="font-bold text-amber-900">{performance.restricted ? 'Ride access restricted' : 'Suspension risk'}</Text>
+                    <Text className="mt-1 text-amber-900">
+                      {performance.restricted ? 'Check your account restrictions.' : `You missed ${performance.policyMissed} of ${performance.missedThreshold} allowed opened requests in ${performance.windowHours} hours.`}
+                    </Text>
+                  </View>
+                ) : null}
+                <View className="mb-3 rounded-2xl bg-gray-100 p-4">
+                  <Text className="text-gray-600">Acceptance rate</Text>
+                  <Text className="mt-1 text-4xl font-bold text-gray-900">{performance.acceptanceRate == null ? '—' : `${performance.acceptanceRate}%`}</Text>
+                  <Text className="mt-1 text-xs text-gray-500">{performance.accepted} accepted · {performance.missed} opened but missed · Last {performance.windowHours}h</Text>
+                </View>
+                <View className="rounded-2xl bg-gray-100 p-4">
+                  <Text className="text-gray-600">Driver score</Text>
+                  <Text className="mt-1 text-3xl font-bold text-gray-900">{performance.driverScore == null ? '—' : `${performance.driverScore}%`}</Text>
+                  <Text className="mt-1 text-xs text-gray-500">Completed vs driver-cancelled trips · Last 30 days</Text>
+                </View>
+              </>
+            ) : <Text className="text-gray-500">Performance data is unavailable. Pull down to refresh.</Text>}
+          </View>
           <View className="items-center px-5 pb-5 pt-2">
             <View className="flex-row items-end">
               <Text className="text-[40px] font-bold leading-none text-gray-900">
@@ -215,6 +244,13 @@ export default function DriverReviewsScreen({ navigation }) {
             <Text className="ml-3 flex-1 text-[16px] text-gray-900">Tips for success</Text>
             <Ionicons name="chevron-forward" size={18} color="#9ca3af" />
           </TouchableOpacity>
+
+          <Text className="mx-4 mt-5 text-lg font-bold text-gray-900">Compliments</Text>
+          {visibleReviews.filter((ride) => Number(ride.passengerDriverRating) >= 4 && reviewTags(ride).length).slice(0, 5).map((ride) => (
+            <View key={ride.id} className="mx-4 mt-2 rounded-2xl bg-white p-4">
+              <Text className="text-gray-800">{reviewTags(ride).join(' · ')}</Text>
+            </View>
+          ))}
 
           {!reviews.length ? (
             <View className="items-center px-8 py-16">

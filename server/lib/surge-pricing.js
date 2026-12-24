@@ -1,4 +1,5 @@
 import { query } from '../db/connection.js';
+import { getPickupRain } from './weather-pricing.js';
 
 export const PRICING_TIME_ZONE = String(process.env.PRICING_TIME_ZONE || 'Africa/Harare').trim() || 'Africa/Harare';
 
@@ -16,6 +17,7 @@ const MANUAL_MODE_LABELS = {
   peak: 'Peak hours',
   night: 'Night pricing',
   rain: 'Rainy weather',
+  auto_rain: 'Rainy weather (automatic)',
 };
 
 function normalizeTierKey(value) {
@@ -129,13 +131,14 @@ export async function getDynamicPricingSettings() {
   return {
     isEnabled: row.is_enabled === undefined ? true : Boolean(row.is_enabled),
     manualMode,
+    weatherConfigured: Boolean(process.env.OPENWEATHER_API_KEY),
     peakMultiplier: Math.max(Number(row.peak_multiplier || 1.25), 1),
     nightMultiplier: Math.max(Number(row.night_multiplier || 1.2), 1),
     rainMultiplier: Math.max(Number(row.rain_multiplier || 1.3), 1),
   };
 }
 
-export async function getActiveSurgeMap(tierKeys, now = new Date()) {
+export async function getActiveSurgeMap(tierKeys, now = new Date(), pickupPoint = null) {
   const normalizedKeys = [...new Set((tierKeys || []).map(normalizeTierKey).filter(Boolean))];
   const result = new Map(normalizedKeys.map((key) => [key, { multiplier: 1, name: null, ruleId: null }]));
   if (!normalizedKeys.length) return result;
@@ -143,7 +146,13 @@ export async function getActiveSurgeMap(tierKeys, now = new Date()) {
   const settings = await getDynamicPricingSettings();
   if (!settings.isEnabled) return result;
 
-  if (settings.manualMode) {
+  const detectedRain = !settings.manualMode || settings.manualMode === 'auto_rain'
+    ? await getPickupRain(pickupPoint) : null;
+  if (settings.manualMode === 'auto_rain' && detectedRain === true) {
+    for (const tierKey of normalizedKeys) {
+      result.set(tierKey, { multiplier: settings.rainMultiplier, name: MANUAL_MODE_LABELS.auto_rain, ruleId: null });
+    }
+  } else if (settings.manualMode && settings.manualMode !== 'auto_rain') {
     const multiplier = Number(settings[`${settings.manualMode}Multiplier`] || 1);
     if (multiplier > 1) {
       for (const tierKey of normalizedKeys) {
@@ -170,10 +179,10 @@ export async function getActiveSurgeMap(tierKeys, now = new Date()) {
   return result;
 }
 
-export async function attachActiveSurgeToTier(tier, now = new Date()) {
+export async function attachActiveSurgeToTier(tier, now = new Date(), pickupPoint = null) {
   if (!tier) return tier;
   const tierKey = normalizeTierKey(tier.tier_key ?? tier.tierKey);
-  const surgeMap = await getActiveSurgeMap([tierKey], now);
+  const surgeMap = await getActiveSurgeMap([tierKey], now, pickupPoint);
   const surge = surgeMap.get(tierKey) || { multiplier: 1, name: null, ruleId: null };
   return {
     ...tier,

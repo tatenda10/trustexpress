@@ -209,7 +209,7 @@ async function buildDispatchQuote({
   const pickupPoint = toCoordinate(pickupCoordinate);
   const dropoffPoint = toCoordinate(dropoffCoordinate);
   const normalizedIntermediateStops = sanitizeIntermediateStops(intermediateStops);
-  const tier = await loadPassengerTier(selectedTierKey, normalizedCountryCode);
+  const tier = await loadPassengerTier(selectedTierKey, normalizedCountryCode, pickupPoint);
   const paymentMethod = normalizePaymentMethod(paymentMethodRaw) || 'cash';
 
   if (!String(pickupLabel || '').trim() || !String(dropoffLabel || '').trim() || !tier) {
