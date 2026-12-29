@@ -29,9 +29,11 @@ const storage = multer.diskStorage({
   },
 });
 
+export const MAX_UPLOAD_MIB = 25;
 export const upload = multer({
   storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  // Busboy signals truncation when the byte count reaches its limit.
+  limits: { fileSize: MAX_UPLOAD_MIB * 1024 * 1024 + 1 },
   fileFilter: (req, file, cb) => {
     const allowed = /image\/(jpeg|jpg|png|webp)|application\/pdf/;
     if (allowed.test(file.mimetype)) cb(null, true);

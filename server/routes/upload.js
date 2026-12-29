@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../middleware/auth.js';
-import { upload } from '../middleware/upload.js';
+import { upload, MAX_UPLOAD_MIB } from '../middleware/upload.js';
 
 const router = Router();
 
@@ -13,7 +13,7 @@ router.post('/', requireAuth, (req, res) => {
     if (err) {
       const isMulter = err instanceof multer.MulterError;
       const message = isMulter && err.code === 'LIMIT_FILE_SIZE'
-        ? 'File is too large. Maximum upload size is 10MB.'
+        ? `File is too large. Maximum upload size is ${MAX_UPLOAD_MIB} MiB per file.`
         : (err.message || 'Upload failed');
       console.error('POST /api/upload failed', {
         userId: req.userId,

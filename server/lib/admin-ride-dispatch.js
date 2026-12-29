@@ -450,6 +450,7 @@ async function insertDispatchedRide({
 }
 
 export async function createDispatchRide({
+  quotedAmount,
   passengerName,
   passengerPhone,
   pickupCoordinate,
@@ -494,6 +495,12 @@ export async function createDispatchRide({
     countryCode: normalizedCountryCode,
   });
 
+  if (quotedAmount != null && Number(quotedAmount) !== quote.estimatedAmount) {
+    const error = new Error('The fare changed. Review the new quote before confirming.');
+    error.status = 422;
+    error.code = 'FARE_CHANGED';
+    throw error;
+  }
   const publicId = createPublicRideId();
   const passengerUserId = passengerUserIdOverride || `dispatch:${crypto.randomUUID()}`;
   const result = await insertDispatchedRide({

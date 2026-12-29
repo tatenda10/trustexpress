@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAdminAuth } from '../middleware/adminAuth.js';
 import { requirePermission } from '../middleware/requirePermission.js';
-import { upload } from '../middleware/upload.js';
+import { upload, MAX_UPLOAD_MIB } from '../middleware/upload.js';
 import { deleteEndUserAccount } from '../lib/account-deletion.js';
 import { getUserStore } from '../lib/user-store.js';
 import { getDriverProfileImageReview, getPrimaryEmail, getPrimaryPhone, mergePrivateMetadata, normalizeRole } from '../lib/users.js';
@@ -1228,7 +1228,7 @@ router.post(
         return res.status(409).json({ error: 'National ID or driver licence number is already used by another driver' });
       }
       if (err?.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ error: 'One of the files is too large. Maximum is 10MB per file.' });
+        return res.status(413).json({ error: `One of the files is too large. Maximum is ${MAX_UPLOAD_MIB} MiB per file.` });
       }
       const message = err?.message || 'Server error';
       const status = message.includes('Unsupported file type') ? 400 : 500;

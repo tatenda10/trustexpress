@@ -45,6 +45,7 @@ import {
 } from '../lib/driver-push-tokens.js';
 import { getDriverWalletSummariesByUserIds } from '../lib/driver-wallet.js';
 import { attachActiveSurgeToTier } from '../lib/surge-pricing.js';
+import { pricedFare } from '../lib/zone-fare.js';
 import { getDriverApproachEstimate } from '../lib/driver-approach-estimate.js';
 
 const router = Router();
@@ -315,7 +316,7 @@ export function calculateTierFare(tier, distanceKm) {
   const minimumFare = Number(tier?.minimum_fare || 0);
   const surgeMultiplier = Math.max(Number(tier?.surge_multiplier || tier?.surgeMultiplier || 1), 1);
   const standardFare = Math.max(baseFare + (Number(distanceKm || 0) * pricePerKm), minimumFare);
-  return Math.ceil(standardFare * surgeMultiplier);
+  return pricedFare(standardFare, surgeMultiplier);
 }
 
 function toDriverAverageRating(row) {
@@ -1342,11 +1343,10 @@ router.post('/passenger/find-driver', requireAuth, async (req, res) => {
       });
     }
     const authoritativeAmount = calculateTierFare(tier, authoritativeDistanceKm);
-    if (tier.surge_name === 'Rainy weather (automatic)'
-      && Number(selectedTier?.surgeMultiplier || 1) < Number(tier.surge_multiplier)) {
+    if (Number(selectedTier?.surgeMultiplier || 1) !== Number(tier.surge_multiplier)) {
       return res.status(422).json({
-        error: 'Rain pricing has changed. Go back and choose your ride again to review the updated fare.',
-        code: 'RAIN_PRICE_CHANGED',
+        error: 'The fare has changed. Go back and choose your ride again to review the updated amount.',
+        code: 'FARE_CHANGED',
       });
     }
     const validatedDiscount = discountCode

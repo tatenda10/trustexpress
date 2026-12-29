@@ -315,6 +315,7 @@ export default function DispatchRidePage() {
       const { data } = await axios.post(
         `${BASE_URL}/api/admin/rides/dispatch`,
         {
+          quotedAmount: quote.estimatedAmount,
           passengerName: passengerName.trim(),
           passengerPhone: phone,
           pickupCoordinate,

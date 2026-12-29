@@ -8,7 +8,7 @@ import UserAccountCard from '../components/UserAccountCard'
 
 const ADMIN_DOCUMENT_FILE_FIELDS = ['nationalIdFront', 'nationalIdBack', 'driverLicence', 'selfie', 'selfieWithIdCard']
 const ADMIN_DOCUMENT_TEXT_FIELDS = ['nationalIdNumber', 'driverLicenceNumber', 'dateOfBirth', 'driverLicenceExpiresAt']
-const MAX_ADMIN_DOCUMENT_FILE_BYTES = 10 * 1024 * 1024
+const MAX_ADMIN_DOCUMENT_FILE_BYTES = 25 * 1024 * 1024
 const MAX_ADMIN_DOCUMENT_FILE_MB = MAX_ADMIN_DOCUMENT_FILE_BYTES / 1024 / 1024
 const ADMIN_IMAGE_COMPRESS_THRESHOLD_BYTES = 900 * 1024
 const ADMIN_IMAGE_COMPRESS_TARGET_BYTES = 700 * 1024
@@ -395,7 +395,7 @@ export default function DriverDetailsPage() {
       return
     }
     if (oversizedFile) {
-      setManualDocsMessage(`${oversizedFile.name || oversizedFile.key} is too large. Maximum is ${MAX_ADMIN_DOCUMENT_FILE_MB}MB per file.`)
+      setManualDocsMessage(`${oversizedFile.name || oversizedFile.key} is too large. Maximum is ${MAX_ADMIN_DOCUMENT_FILE_MB} MiB per file.`)
       return
     }
 

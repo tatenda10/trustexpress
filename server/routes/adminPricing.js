@@ -40,7 +40,7 @@ function normalizeSurgeRule(rule, index) {
   if (!String(rule?.name || '').trim()) throw new Error(`Rule ${index + 1} needs a name`);
   if (!weekdays.length) throw new Error(`Rule ${index + 1} needs at least one weekday`);
   if (!startTime || !endTime || startTime === endTime) throw new Error(`Rule ${index + 1} needs different valid start and end times`);
-  if (!(multiplier > 1 && multiplier <= 5)) throw new Error(`Rule ${index + 1} multiplier must be greater than 1 and no more than 5`);
+  if (!(multiplier > 1 && multiplier <= 1.5)) throw new Error(`Rule ${index + 1} multiplier must be greater than 1 and no more than 1.50`);
   if (startsOn && endsOn && startsOn > endsOn) throw new Error(`Rule ${index + 1} end date must be after its start date`);
 
   return {
@@ -162,7 +162,7 @@ router.get('/', requireAdminAuth, requirePermission('pricing.read'), async (req,
 
 router.put('/surge-settings', requireAdminAuth, requirePermission('pricing.manage'), async (req, res) => {
   try {
-    const allowedModes = new Set(['peak', 'night', 'rain', 'auto_rain']);
+    const allowedModes = new Set(['peak', 'night', 'rain', 'auto_rain', 'automatic']);
     const requestedMode = String(req.body?.manualMode || '').trim().toLowerCase();
     const manualMode = allowedModes.has(requestedMode) ? requestedMode : null;
     const peakMultiplier = Number(req.body?.peakMultiplier);
@@ -170,8 +170,8 @@ router.put('/surge-settings', requireAdminAuth, requirePermission('pricing.manag
     const rainMultiplier = Number(req.body?.rainMultiplier);
     const multipliers = [peakMultiplier, nightMultiplier, rainMultiplier];
 
-    if (multipliers.some((multiplier) => !(multiplier > 1 && multiplier <= 5))) {
-      return res.status(400).json({ error: 'Every quick-mode multiplier must be greater than 1 and no more than 5' });
+    if (multipliers.some((multiplier) => !(multiplier > 1 && multiplier <= 1.5))) {
+      return res.status(400).json({ error: 'Every quick-mode multiplier must be greater than 1 and no more than 1.50' });
     }
 
     await query(

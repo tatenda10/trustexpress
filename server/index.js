@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { startZonePricing } from './lib/zone-pricing.js';
 import express from 'express';
 import cors from 'cors';
 import http from 'http';
@@ -283,6 +284,7 @@ httpServer.listen(PORT, () => {
   console.log(`Trust Express API at http://localhost:${PORT}`);
   startDriverWalletTopupReconciler();
   startRideOfferExpansionLoop();
+  startZonePricing();
   startRideCommissionReconciler();
   startAgentReferralExpiryReconciler();
   startDriverEngagementReminderScheduler();

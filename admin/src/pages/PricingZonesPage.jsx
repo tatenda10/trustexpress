@@ -410,8 +410,8 @@ export default function PricingZonesPage() {
                   <input
                     type="number"
                     min="1.01"
-                    max="5"
-                    step="0.05"
+                    max="1.50"
+                    step="0.01"
                     value={dynamicPricing[mode.field]}
                     onChange={(event) => setDynamicPricing((previous) => ({
                       ...previous,
@@ -436,6 +436,22 @@ export default function PricingZonesPage() {
           })}
         </div>
 
+        <div className="mt-4 rounded border border-indigo-200 bg-indigo-50 p-4">
+          <h3 className="text-sm font-semibold">Automatic local demand pricing</h3>
+          <p className="mt-1 text-xs text-slate-600">
+            Each pickup zone updates every 45 seconds using the last 5 minutes of demand and nearby supply.
+            Fares move by at most 0.05× per update, between 1.00× and 1.50×.
+            This mode replaces scheduled and quick modes while selected. Rain pricing is separate.
+          </p>
+          <button type="button" disabled={!canManage || savingControls || loading}
+            onClick={() => saveDynamicPricing(
+              { manualMode: dynamicPricing.manualMode === 'automatic' && dynamicPricing.isEnabled ? null : 'automatic', isEnabled: true },
+              'Local demand settings saved'
+            )}
+            className="mt-3 rounded bg-indigo-600 px-4 py-2 text-xs font-semibold text-white disabled:bg-slate-300">
+            {dynamicPricing.manualMode === 'automatic' && dynamicPricing.isEnabled ? 'Stop automatic mode' : 'Enable automatic mode'}
+          </button>
+        </div>
         <div className="mt-4 rounded border border-slate-200 p-3">
           <h3 className="text-sm font-semibold">Automatic rain pricing</h3>
           <p className="mt-1 text-xs text-slate-500">
@@ -572,8 +588,8 @@ export default function PricingZonesPage() {
                   <input
                     type="number"
                     min="1.01"
-                    max="5"
-                    step="0.05"
+                    max="1.50"
+                    step="0.01"
                     value={rule.multiplier}
                     onChange={(event) => updateSurgeRule(rule.clientKey, { multiplier: event.target.value })}
                     className="mt-1 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs font-normal"

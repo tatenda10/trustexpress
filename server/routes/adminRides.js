@@ -289,6 +289,7 @@ router.post('/dispatch/quote', requireAdminAuth, requirePermission('ride_ops.rea
 router.post('/dispatch', requireAdminAuth, requirePermission('ride_ops.read'), async (req, res) => {
   try {
     const data = await createDispatchRide({
+      quotedAmount: req.body?.quotedAmount,
       passengerName: req.body?.passengerName,
       passengerPhone: req.body?.passengerPhone,
       pickupCoordinate: req.body?.pickupCoordinate,

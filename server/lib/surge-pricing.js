@@ -1,5 +1,7 @@
 import { query } from '../db/connection.js';
 import { getPickupRain } from './weather-pricing.js';
+import { readZoneMultiplier } from './zone-pricing.js';
+import { MAX_MULTIPLIER } from './zone-fare.js';
 
 export const PRICING_TIME_ZONE = String(process.env.PRICING_TIME_ZONE || 'Africa/Harare').trim() || 'Africa/Harare';
 
@@ -14,6 +16,7 @@ const WEEKDAY_INDEX = {
 };
 
 const MANUAL_MODE_LABELS = {
+  automatic: 'Local demand',
   peak: 'Peak hours',
   night: 'Night pricing',
   rain: 'Rainy weather',
@@ -146,6 +149,18 @@ export async function getActiveSurgeMap(tierKeys, now = new Date(), pickupPoint 
   const settings = await getDynamicPricingSettings();
   if (!settings.isEnabled) return result;
 
+  if (settings.manualMode === 'automatic') {
+    const multiplier = await readZoneMultiplier(pickupPoint);
+    for (const key of normalizedKeys) {
+      result.set(key, {
+        multiplier: Math.max(1, Math.min(MAX_MULTIPLIER, multiplier)),
+        name: multiplier > 1 ? MANUAL_MODE_LABELS.automatic : null,
+        ruleId: null,
+      });
+    }
+    return result;
+  }
+
   const detectedRain = !settings.manualMode || settings.manualMode === 'auto_rain'
     ? await getPickupRain(pickupPoint) : null;
   if (settings.manualMode === 'auto_rain' && detectedRain === true) {
@@ -176,6 +191,7 @@ export async function getActiveSurgeMap(tierKeys, now = new Date(), pickupPoint 
       }
     }
   }
+  for (const surge of result.values()) surge.multiplier = Math.min(MAX_MULTIPLIER, surge.multiplier);
   return result;
 }
 

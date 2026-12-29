@@ -68,7 +68,7 @@ function getTierAmount(tier, distanceKm) {
     Number(tier?.minimumFare || 0),
   );
   const surgeMultiplier = Math.max(Number(tier?.surgeMultiplier || 1), 1);
-  return Math.ceil(standardFare * surgeMultiplier);
+  return Math.round(Math.ceil(standardFare) * Math.round(100 * surgeMultiplier)) / 100;
 }
 
 function getDiscountedAmount(amount, discount) {
@@ -115,11 +115,6 @@ function TierRow({ tier, selected, onPress, distanceKm, appliedDiscount }) {
       </View>
       <View style={styles.tierPriceWrap}>
         <Text style={styles.tierPrice}>{formatMarketCurrency(visibleTierAmount, tier?.currencyCode)}</Text>
-        {tier.surgeMultiplier && Number(tier.surgeMultiplier) > 1 ? (
-          <Text style={styles.surgeText}>
-            {tier.surgeMultiplier}× {tier.surgeName || 'busy pricing'}
-          </Text>
-        ) : null}
       </View>
     </TouchableOpacity>
   );
@@ -737,7 +732,6 @@ const styles = StyleSheet.create({
   tierSub: { marginTop: 2, fontSize: 13, color: '#6b7280' },
   tierPriceWrap: { alignItems: 'flex-end' },
   tierPrice: { fontSize: 17, fontWeight: '800', color: '#111827' },
-  surgeText: { marginTop: 2, fontSize: 11, fontWeight: '700', color: '#d97706' },
 
   loadingWrap: { marginTop: 12, gap: 8 },
   skeletonRow: { height: 64, borderRadius: 16, backgroundColor: '#f3f4f6' },
